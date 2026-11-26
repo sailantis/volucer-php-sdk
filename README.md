@@ -203,7 +203,26 @@ pool waits for a handshake no child is there to send. In the short form it is pa
 `children: 4`.
 
 **Unix only.** Windows has no `pcntl`, and `serve()` raises there rather than silently running a
-single process. Use `kind = "worker"` or `kind = "upstream"` on Windows.
+single process:
+
+```text
+Volucer\Supervisor needs the pcntl extension (pcntl_fork is missing, and pcntl does not exist on
+Windows); use a `worker` or `upstream` backend there, or run the supervisor on a PHP built with
+ext-pcntl
+```
+
+What that leaves on Windows, so the choice is an informed one:
+
+| | Unix | Windows |
+| --- | --- | --- |
+| the relay | `unix:/path` (or `host:port`) | `host:port` only — there is no `AF_UNIX` to bind, and `relay` does not parse a named pipe |
+| the master | this class, or your own `fork()` loop | your own, with no `fork`: one child at a time, or threads |
+| what children inherit | the master's loaded classes and OPcache segment | nothing — threads share the heap but PHP's OPcache is per-process, so the saving that `attach` exists for is not available |
+| deploying | a master hand-over, gap-free | restart the master; a sweep reports the pool as unmanaged |
+
+`kind = "worker"` is usually the better answer there: it starts a process per slot and pays one
+framework boot each, which is exactly the cost `attach` avoids — but on Windows that cost is being
+paid anyway.
 
 **Boot before the fork, connect after it.** A container, loaded classes and a warm template cache
 are inherited by every child, which is the saving. An _open database connection_ must not be: every

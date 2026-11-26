@@ -21,7 +21,12 @@ listed here as unreleased is not installed by anyone until the tag exists.
   exit only while they own it, and drain when a successor replaces it.
 - **Supervisor signal handling is explicit.** `SIGHUP` and `SIGUSR1` are ignored with guidance to
   use `SIGUSR2`, which gracefully stops the master after draining workers. Children restore the
-  signals handled by the master.
+  signals handled by the master. On Windows there are none of these signals: a worker or attach
+  deployment there is rolled with `volucer workers restart`, or by restarting the process.
+- **The Windows story is documented rather than implied.** `Supervisor` needs `ext-pcntl`, and a
+  Windows relay cannot be a unix socket path, so the README now states what each platform supports
+  — including that a master on Windows has no OPcache to share with its children, which removes the
+  reason to prefer `attach` there at all.
 - **`RpcTest` runs on Linux and Windows.** It tries `AF_UNIX` socket pairs first, with the existing
   fallback for Windows.
 
