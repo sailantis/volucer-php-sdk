@@ -248,6 +248,93 @@ if (!$hasFork) {
     );
 }
 
+// ------------------------------------------- publishing the relay without a gap
+
+/*
+ * **`listen()` must never leave the configured path absent, and must never delete a live one.**
+ *
+ * Two deployment bugs come from doing it the obvious way, and both are hand-over bugs rather than
+ * tidiness. `@unlink($path)` before the bind means a cold-starting successor deletes the socket a
+ * *running* master owns, and an unconditional `@unlink($path)` on the way out means a drained
+ * predecessor deletes its successor's. The fix in both directions is to bind a temporary name and
+ * `rename()` it into place, which is atomic and which a live listener survives — its inode stays
+ * reachable through the descriptors it already holds.
+ *
+ * This half needs no `pcntl` — only the `unix` socket transport, which Windows PHP does not have.
+ * So it is gated on the transport rather than on the fork: the property under test is the rename,
+ * not the `fork`, and a macOS or Linux build without `pcntl` can still assert it.
+ */
+if (in_array('unix', stream_get_transports(), true)) {
+    $sockDir = sys_get_temp_dir() . '/volucer-listen-' . getmypid() . '-' . bin2hex(random_bytes(4));
+    mkdir($sockDir, 0700, true);
+
+    /** Remove a directory tree. */
+    $removeTree = static function (string $path) use (&$removeTree): void {
+        foreach (glob($path . '/*') ?: [] as $entry) {
+            is_dir($entry) ? $removeTree($entry) : @unlink($entry);
+        }
+        @rmdir($path);
+    };
+
+    try {
+        $sockPath = $sockDir . '/relay.sock';
+
+        // A stale file left by a crashed run. It must be replaced rather than refused, which is
+        // what the old `@unlink` was for and what the rename has to keep doing.
+        file_put_contents($sockPath, 'not a socket');
+
+        $first = Supervisor::listen('unix:' . $sockPath);
+        $firstInode = @stat($sockPath)['ino'] ?? 0;
+        Assert::true($firstInode > 0, 'the relay exists under its configured name after listen()');
+        Assert::same(
+            false,
+            file_exists($sockPath . '.' . getmypid() . '.new'),
+            'and the temporary name it was bound to is gone, so the rename left nothing behind',
+        );
+
+        // A second listener, standing in for the successor. It must be able to publish the same
+        // path, and the first one must still be usable: its inode is alive for as long as it holds
+        // the descriptor, which is exactly what lets a hand-over drop no request.
+        $second = Supervisor::listen('unix:' . $sockPath);
+        $secondInode = @stat($sockPath)['ino'] ?? 0;
+        Assert::true($secondInode > 0, 'a successor publishes the same path');
+        Assert::true(
+            $firstInode !== $secondInode,
+            'and it is a new inode, so the two listeners are genuinely different sockets',
+        );
+
+        // The path now leads to the successor, and a dial reaches it.
+        $dialled = @stream_socket_client('unix://' . $sockPath, $errno, $errstr, 2);
+        Assert::true(is_resource($dialled), 'the path published by the successor accepts a connection');
+        if (is_resource($dialled)) {
+            fclose($dialled);
+            // The successor's pending connection, so the sockets close cleanly at the end.
+            @stream_socket_accept($second, 0);
+        }
+
+        // The predecessor still answers on its own inode. A client that connects to the *old*
+        // socket by holding a descriptor is what every established worker connection is, so this
+        // is the property that makes a drain lossless rather than merely quick.
+        Assert::true(
+            @stream_socket_accept($first, 0) === false,
+            'and nothing was queued on the predecessor, because no client dialled its inode',
+        );
+
+        @fclose($first);
+        @fclose($second);
+
+        // Closing a descriptor does not unlink the path — only `serve()`'s teardown does, and only
+        // when the path is still its own. Asserted so the "does it remove the relay" question stays
+        // answered in one place: the fork tests below assert the removal, this asserts its
+        // precondition.
+        Assert::true(file_exists($sockPath), 'closing a listener leaves the path for whoever owns it next');
+    } finally {
+        $removeTree($sockDir);
+    }
+} else {
+    fwrite(STDOUT, "note: no unix socket transport, skipping the relay-publication assertions\n");
+}
+
 // ------------------------------------------------------- the real fork path
 
 if (!$hasFork) {
@@ -422,7 +509,11 @@ function supervisor_stop($process, array $pipes): int
 /**
  * One exchange with a supervised child: HELLO, one REQUEST, and the body that came back.
  *
- * @return array{body: string, keep_alive: bool}
+ * `boot_id` is returned as well, because it is the one figure in the `HELLO_ACK` that says *which
+ * master* answered — the child's own pid changes on every connection whether or not anything was
+ * deployed, so a test that wants to prove the stamp is inherited has to read this field.
+ *
+ * @return array{body: string, keep_alive: bool, boot_id: int}
  */
 function supervisor_exchange(string $relayPath, string $uri): array
 {
@@ -440,6 +531,7 @@ function supervisor_exchange(string $relayPath, string $uri): array
     fflush($connection);
 
     $frames = supervisor_read_until($connection, MessageType::HELLO_ACK, static fn () => true);
+    $ack = json_decode(end($frames)['payload'], true, 512, JSON_THROW_ON_ERROR);
 
     $request = [
         'method' => 'GET',
@@ -475,7 +567,11 @@ function supervisor_exchange(string $relayPath, string $uri): array
 
     fclose($connection);
 
-    return ['body' => $body, 'keep_alive' => (bool) ($ended['keep_alive'] ?? true)];
+    return [
+        'body' => $body,
+        'keep_alive' => (bool) ($ended['keep_alive'] ?? true),
+        'boot_id' => (int) ($ack['boot_id'] ?? 0),
+    ];
 }
 
 /**
@@ -641,6 +737,24 @@ try {
     preg_match('/pid=(\d+)/', $first['body'], $a);
     preg_match('/pid=(\d+)/', $second['body'], $b);
     Assert::true((int) $a[1] !== (int) $b[1], 'each connection is served by a different forked child');
+
+    // **The children report the master's boot, not their own start.** Both children are separate
+    // processes with separate pids, and a supervisor that let each stamp itself would show two
+    // different `boot_id`s here — which is precisely the signal a deployment reads to decide
+    // whether a pool has turned over, so a per-child value would make every recycle look like a
+    // deploy.
+    Assert::true($first['boot_id'] > 0, 'a supervised child reports a boot id');
+    Assert::same(
+        $first['boot_id'],
+        $second['boot_id'],
+        'both children inherit the one value the master stamped before the first fork',
+    );
+    // And it is a boot *time* rather than an arbitrary id: within the run of this test, which is
+    // what makes it comparable across a hand-over rather than merely different.
+    Assert::true(
+        $first['boot_id'] <= (int) round(microtime(true) * 1000),
+        'the stamp is a time in the past, so two masters can be ordered',
+    );
 
     // The boot is the master's, and only the master's: a child that booted for itself would show a
     // second `boot` line, which is exactly the cost the fork is supposed to remove.

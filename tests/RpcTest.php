@@ -30,20 +30,28 @@ use Volucer\Worker;
 /**
  * A connected socket pair: `[client, server]`.
  *
- * `STREAM_PF_INET` rather than `STREAM_PF_UNIX`, because the latter does not exist on Windows and
- * this file has to run on the same machine as the rest of the suite. A stream socket is a stream
- * socket; the client cannot tell the difference, which is the point of testing it this way.
+ * **Both families are tried, in this order, and that order is the whole of this function.** Windows
+ * has no `AF_UNIX`, so the pair there must be `STREAM_PF_INET` — and Linux is the exact opposite:
+ * `socketpair(2)` on `AF_INET` is not implemented and answers `EOPNOTSUPP`, so a file that named
+ * only `AF_INET` could not run the transport tests on any Linux host. It did not, for as long as
+ * this file existed: the failure was reported as "this platform has no socket pairs", which reads
+ * as a fact about the machine rather than as a fact about the request.
+ *
+ * A stream socket is a stream socket; the client cannot tell the families apart, which is the point
+ * of testing it this way.
  *
  * @return array{0: resource, 1: resource}
  */
 function rpc_pair(): array
 {
-    $pair = stream_socket_pair(STREAM_PF_INET, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
-    if ($pair === false) {
-        throw new RuntimeException('this platform has no socket pairs, so the transport tests cannot run');
+    foreach ([STREAM_PF_UNIX, STREAM_PF_INET] as $domain) {
+        $pair = @stream_socket_pair($domain, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
+        if ($pair !== false) {
+            return $pair;
+        }
     }
 
-    return $pair;
+    throw new RuntimeException('this platform has no socket pairs, so the transport tests cannot run');
 }
 
 /** Read one frame the client wrote, verifying its checksum. @return array{header: Header, payload: string} */

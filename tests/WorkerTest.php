@@ -2588,6 +2588,20 @@ Assert::same(
     'the SDK tells the server it answers a PING, because the server must not probe for it',
 );
 
+// --------------------------------------------------------------- the boot identity
+
+// **`boot_id` is present and is zero without a master.** A `worker` backend `exec`s the process, so
+// there is no master above it to inherit a boot from, and zero is the honest answer — the server
+// reports it as unknown rather than as "the oldest boot in the pool", which would make a deployment
+// that had never been restarted look like one that had. Under `Supervisor` the master stamps a
+// value before the first fork; that half is asserted in `SupervisorTest.php`, where a real fork
+// happens.
+Assert::same(
+    0,
+    json_of($advertised['frames'], MessageType::HELLO_ACK)[0]['boot_id'],
+    'a worker with no master reports no boot id, rather than inventing one',
+);
+
 // And the claim is true: a `PING` in the middle of a worker's life is answered with a `PONG`
 // carrying no request id. Driven through `run()` rather than a hand-written loop, because the
 // assertion worth making is that the real dispatch reaches this arm.

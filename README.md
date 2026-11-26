@@ -225,6 +225,31 @@ state and `serve()` warns about it, but neither can undo it.
 GRPC_ENABLE_FORK_SUPPORT=1 php worker.php       # or Environment= in a unit file
 ```
 
+### Deploying with a supervisor hand-over
+
+Workers inherit the master's loaded classes and OPcache state, so restarting workers does not
+load new code. Deploy by starting a successor master, transferring the relay, and draining the
+previous master. `Supervisor::listen()` publishes the socket path with an atomic rename; existing
+connections continue through the old inode while new connections reach the successor. Each master
+removes the path on exit only if it still owns it, and drains when it detects a successor.
+
+Deployment sequence:
+
+```text
+1. Deploy the new code atomically, for example to a fresh directory followed by a symlink switch.
+2. Start the new master; it takes over the relay after booting.
+3. Send `SIGUSR2` to volucer to re-dial idle slots. Review any `stale` slots and repeat the sweep.
+4. Send `SIGUSR2` to the old master to stop accepting, drain serving children, and exit.
+```
+
+The sweep can run before or after the successor starts. If it runs first, slots report `stale`;
+repeat it after the successor is listening. On the master, `SIGUSR2`, `SIGTERM` and `SIGINT`
+initiate a graceful drain; `SIGHUP` is ignored with a message. `SIGUSR2` sent to volucer instead
+starts its relay sweep.
+
+`Supervisor::bootId()` is the Unix-millisecond timestamp reported by children as `boot_id`.
+It identifies the master generation during hand-over; worker PIDs change on each recycle.
+
 ### Writing a supervisor yourself
 
 `Supervisor::serve()` is a convenience, not the contract. What `attach` needs from any supervisor is
@@ -544,9 +569,10 @@ the server opened, and `Supervisor` serves many, forking one child each. See
 | ---------------------------------------------------- | --------------------------------------------------------------------------------------------- |
 | `Supervisor::serve($handler, …)`                     | the relay from the environment; `$children` named — see [the four shapes](#attaching-instead-of-spawning) |
 | `Supervisor::serve($relay, $handler, $children = 0)` | listen on `unix:/path` or `host:port`, fork per connection, block                             |
-| `Supervisor::listen($relay)`                         | bind only, for an application that owns its own accept loop                                   |
+| `Supervisor::listen($relay)`                         | bind only, for an application that owns its own accept loop; binds a temporary name and renames onto the path, so a live sibling is never unlinked |
 | `Supervisor::relayPath($relay)`                      | the path of a `unix:` relay, or `null` for a TCP one                                          |
 | `Supervisor::grpcForkHazard()`                       | why a forking PHP will stall, or `null` — see [the grpc note](#attaching-instead-of-spawning) |
+| `Supervisor::bootId()`                               | the master boot every child reports as `boot_id`, or `0` before `serve()` stamps it            |
 | `Supervisor::UNIX_PREFIX`                            | `'unix:'` — volucer's convention, not PHP's                                                   |
 
 `recycle()` is what an application calls when it has put itself into a state it cannot clean up —

@@ -178,6 +178,28 @@ final class Worker implements CallPlane
     private bool $checksum = true;
 
     /**
+     * Which master boot this worker inherited, reported as `boot_id` in the handshake.
+     *
+     * Zero means unknown, and that is what a `worker` backend — a process the server `exec`s, with
+     * no master above it — honestly reports. Under `Volucer\Supervisor` the master stamps a value
+     * before the first fork and calls {@see setBootId()} in each child, so a pool mid-hand-over is
+     * visible as two values rather than as nothing at all.
+     */
+    private int $bootId = 0;
+
+    /**
+     * Record the boot id the master stamped, so the handshake can report it.
+     *
+     * Called by {@see Supervisor::serveOne()} in the child. Applications do not need this: the
+     * master sets it once and every child inherits the value, and a worker with no master leaves
+     * it at zero.
+     */
+    public function setBootId(int $bootId): void
+    {
+        $this->bootId = $bootId;
+    }
+
+    /**
      * What answers a `CALL` from the server.
      *
      * A callable taking the decoded call as an array — `name`, `params` — and returning either a
@@ -1432,6 +1454,12 @@ final class Worker implements CallPlane
             // by sending one would kill every worker it asked. The party that has to cope is the
             // party that advertises, exactly as with `stream_request_body`.
             'answers_ping' => true,
+            // **Which master this child came from.** Zero without a master, which is what a
+            // `worker` backend honestly is: an `exec`ed process has nobody above it to inherit a
+            // boot from. Under a supervisor the value is the master's, stamped before the fork, so
+            // a deployment can tell whether the pool it is talking to has turned over yet — a pid
+            // cannot say that, because a pid changes on every recycle whether or not the code did.
+            'boot_id' => $this->bootId,
         ]);
 
         if ($offer) {

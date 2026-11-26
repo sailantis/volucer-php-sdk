@@ -9,6 +9,22 @@ listed here as unreleased is not installed by anyone until the tag exists.
 
 ## [Unreleased]
 
+### Added
+
+- **Supervisor boot IDs.** `Supervisor::bootId()` and each child's `HELLO_ACK.boot_id` expose the
+  shared Unix-millisecond timestamp set before the first fork. `Worker::setBootId()` sets the value
+  for supervised workers; standalone workers retain `0`.
+
+### Fixed
+
+- **Relay handover is inode-aware.** Supervisors publish the socket path atomically, remove it on
+  exit only while they own it, and drain when a successor replaces it.
+- **Supervisor signal handling is explicit.** `SIGHUP` and `SIGUSR1` are ignored with guidance to
+  use `SIGUSR2`, which gracefully stops the master after draining workers. Children restore the
+  signals handled by the master.
+- **`RpcTest` runs on Linux and Windows.** It tries `AF_UNIX` socket pairs first, with the existing
+  fallback for Windows.
+
 ## [0.4.2] - 2026-11-16
 
 Installed by `composer require` from this tag. A patch release: the wire protocol, the

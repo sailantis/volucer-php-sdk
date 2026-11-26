@@ -54,6 +54,32 @@ final class Supervisor
     private const DRAIN_TIMEOUT = 5.0;
 
     /**
+     * Unix-millisecond timestamp for this master, stamped before its first fork.
+     *
+     * Children report it as `boot_id` in `HELLO_ACK`, allowing deployments to identify
+     * their master generation and detect a hand-over.
+     */
+    private static int $bootId = 0;
+
+    /**
+     * Return this process's boot ID; zero until {@see serve()} stamps it.
+     */
+    public static function bootId(): int
+    {
+        return self::$bootId;
+    }
+
+    /** Stamp the boot id if this is the first call, and return it. */
+    private static function bootIdOnce(): int
+    {
+        if (self::$bootId === 0) {
+            self::$bootId = (int) round(microtime(true) * 1000);
+        }
+
+        return self::$bootId;
+    }
+
+    /**
      * The filesystem path of a `unix:` relay, or `null` for a TCP one.
      */
     public static function relayPath(string $relay): ?string
@@ -68,7 +94,12 @@ final class Supervisor
     }
 
     /**
-     * Bind and listen on a relay, removing a stale Unix socket file first.
+     * Bind and listen on a relay.
+     *
+     * For Unix relays, bind to a temporary path and atomically rename it to the configured path.
+     * Existing listeners retain their inode while new connections reach this listener; stale
+     * socket paths are replaced without an unlink/bind gap. {@see serve()} uses the listener's
+     * inode to determine whether this process still owns the path during cleanup.
      *
      * @return resource
      */
@@ -77,10 +108,17 @@ final class Supervisor
         $path = self::relayPath($relay);
 
         if ($path !== null) {
-            @unlink($path);
+            // The temporary name is unique per process, so two successors racing cannot collide on
+            // it; whichever rename lands last owns the path, and the loser notices at the next
+            // `stat()` and drains.
+            $temporary = $path . '.' . getmypid() . '.new';
+
+            // A leftover from a previous run whose pid has been reused. It is not ours and nothing
+            // is listening on it: a `unix:` bind fails rather than sharing an existing socket.
+            @unlink($temporary);
 
             $listener = @stream_socket_server(
-                'unix://' . $path,
+                'unix://' . $temporary,
                 $errno,
                 $errstr,
                 STREAM_SERVER_BIND | STREAM_SERVER_LISTEN,
@@ -89,9 +127,20 @@ final class Supervisor
             if ($listener === false) {
                 throw new \RuntimeException(sprintf(
                     'cannot listen on %s: %s (%d)',
-                    $path,
+                    $temporary,
                     (string) $errstr,
                     (int) $errno,
+                ));
+            }
+
+            if (!@rename($temporary, $path)) {
+                @fclose($listener);
+                @unlink($temporary);
+
+                throw new \RuntimeException(sprintf(
+                    'cannot publish the relay at %s: the rename from %s failed',
+                    $path,
+                    $temporary,
                 ));
             }
 
@@ -250,8 +299,19 @@ final class Supervisor
         $limit = $children > 0 ? $children : null;
         $listener = self::listen($relay);
 
+        // The inode this master published, remembered before the first fork so a successor forked
+        // by mistake could never inherit a handle it might report as its own. A TCP relay has no
+        // path and therefore no inode: `null` means "this master owns no path", which is also the
+        // answer for a `host:port` relay, where a successor binds its own socket and the two
+        // cannot collide.
+        $owned = self::inodeOf($relay);
+
         // Load SDK classes before forking so children inherit the initialized class table.
         self::warm();
+
+        // Stamped before the first fork, so every child inherits this one value and reports it as
+        // the master it came from. See {@see self::$bootId}.
+        self::bootIdOnce();
 
         $stopping = false;
         self::installSignals(static function () use (&$stopping): void {
@@ -266,6 +326,22 @@ final class Supervisor
         try {
             while (!$stopping) {
                 self::reap($live);
+
+                // **Has a successor taken the path?** A hand-over renames a new listener over the
+                // configured path, which leaves this master's inode reachable only through the
+                // connections it already holds. Nothing can arrive here again, so the honest thing
+                // is to stop accepting and let the children that are already serving finish — the
+                // same drain a signal asks for, discovered without one.
+                //
+                // Checked here rather than on a timer because this loop already wakes every
+                // `ACCEPT_TIMEOUT`, and it is asked *after* `reap` so a drained predecessor can
+                // exit promptly once its last child does.
+                if ($owned !== null && self::inodeOf($relay) !== $owned) {
+                    @fwrite(STDERR, "[volucer] the relay was taken over by another master; draining\n");
+                    $stopping = true;
+
+                    continue;
+                }
 
                 if ($limit !== null && count($live) >= $limit) {
                     // Wait for a child slot before accepting another connection.
@@ -309,13 +385,45 @@ final class Supervisor
         } finally {
             @fclose($listener);
 
+            // **Only remove the path if it is still ours.** A predecessor that drained because a
+            // successor renamed over the path must leave that path alone: an unconditional
+            // `unlink()` here deleted the *successor's* socket, and every dial after it failed with
+            // "no such file" — a hand-over that looked complete and had a broken relay behind it.
+            // The comparison is the whole fix, and it keeps `systemctl restart` working, because a
+            // master that stopped with nobody taking over still owns the path and still removes it.
             $path = self::relayPath($relay);
-            if ($path !== null) {
+            if ($path !== null && ($owned === null || self::inodeOf($relay) === $owned)) {
                 @unlink($path);
             }
 
             self::drain($live);
         }
+    }
+
+    /**
+     * The inode of the relay path, or `null` for a TCP relay or a path that no longer exists.
+     *
+     * Compared before and after a hand-over, which is the only way to answer "does the path still
+     * lead to me?" without a lock file and a second protocol. `clearstatcache` is required because
+     * PHP caches `stat` results for the life of a script and would otherwise answer with the inode
+     * this master published, for ever.
+     */
+    private static function inodeOf(string $relay): ?int
+    {
+        $path = self::relayPath($relay);
+
+        if ($path === null) {
+            return null;
+        }
+
+        clearstatcache(true, $path);
+        $stat = @stat($path);
+
+        if (!is_array($stat) || !isset($stat['ino'])) {
+            return null;
+        }
+
+        return (int) $stat['ino'];
     }
 
     /**
@@ -332,8 +440,11 @@ final class Supervisor
         try {
             stream_set_blocking($connection, true);
 
-            Worker::create($connection, $connection)->run($handler);
-        } catch (\Throwable $error) {
+            $worker = Worker::create($connection, $connection);
+            // The master's stamp, so what this child reports is the boot it is a copy of rather
+            // than its own start time.
+            $worker->setBootId(self::bootIdOnce());
+            $worker->run($handler);        } catch (\Throwable $error) {
             $code = 1;
 
             // Keep diagnostics off stdout, which carries protocol frames.
@@ -390,7 +501,15 @@ final class Supervisor
         }
     }
 
-    /** Install signal handlers that ask the accept loop to stop. */
+    /**
+     * Install master signal handlers.
+     *
+     * `SIGTERM`, `SIGINT` and `SIGUSR2` request a graceful drain. `SIGHUP` and
+     * `SIGUSR1` are ignored with guidance: reload Volucer with `SIGHUP`, or start
+     * a successor master and send it `SIGUSR2` for a hand-over.
+     *
+     * @param callable(): void $stop
+     */
     private static function installSignals(callable $stop): void
     {
         pcntl_async_signals(true);
@@ -400,13 +519,45 @@ final class Supervisor
                 $stop();
             });
         }
+
+        // `SIGUSR2`, where the platform has it. Guarded rather than assumed because the constant
+        // does not exist on every PHP build the SDK supports.
+        if (defined('SIGUSR2')) {
+            pcntl_signal(SIGUSR2, static function () use ($stop): void {
+                @fwrite(STDERR, "[volucer] SIGUSR2: draining; a new master should already be listening\n");
+                $stop();
+            });
+        }
+
+        if (defined('SIGHUP')) {
+            pcntl_signal(SIGHUP, static function (): void {
+                @fwrite(STDERR, "[volucer] SIGHUP ignored: this process has no configuration to "
+                    . "reload. Send SIGUSR2 to hand over to a new master, and SIGHUP to volucer "
+                    . "to reload the server's own configuration.\n");
+            });
+        }
+
+        if (defined('SIGUSR1')) {
+            pcntl_signal(SIGUSR1, static function (): void {
+                @fwrite(STDERR, "[volucer] SIGUSR1 ignored: the access log belongs to volucer, "
+                    . "which reopens it on SIGHUP\n");
+            });
+        }
     }
 
-    /** Leave the child with the default disposition, so a signal to the group still stops it. */
+    /**
+     * Leave the child with the default disposition, so a signal to the group still stops it.
+     *
+     * Every signal the master handles is restored, not only the two that stop it: a child that
+     * inherited the "SIGHUP is ignored" handler would survive a signal aimed at the process group
+     * and outlive the master that is supposed to be its parent.
+     */
     private static function restoreSignals(): void
     {
-        foreach ([SIGTERM, SIGINT] as $signal) {
-            @pcntl_signal($signal, SIG_DFL);
+        foreach (['SIGTERM', 'SIGINT', 'SIGUSR1', 'SIGUSR2', 'SIGHUP'] as $name) {
+            if (defined($name)) {
+                @pcntl_signal(constant($name), SIG_DFL);
+            }
         }
     }
 
