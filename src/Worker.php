@@ -271,6 +271,24 @@ final class Worker implements CallPlane
     private $httpHandler = null;
 
     /**
+     * What answers a WebSocket event, in `run()` mode.
+     *
+     * Set by [`Worker::serveWebSocket`]. A third handler rather than a branch inside `httpHandler`,
+     * because a WebSocket event is not an HTTP request: its body is a message, its reply is a frame,
+     * and its `close` has no reply at all. An application that registered only an HTTP handler must
+     * be *told* it was asked for something it cannot serve, rather than handed a `Request` whose
+     * `uri` is a socket's and whose body is somebody's chat message.
+     *
+     * @var null|callable(WebSocket, Worker): ?string
+     */
+    private $websocketHandler = null;
+
+    /**
+     * Whether the handshake has been done, so a second `run()` is a no-op rather than a second one.
+     */
+    private bool $handshaken = false;
+
+    /**
      * @param resource $in  the server's end: frames to read
      * @param resource $out stdout: frames to write
      * @param resource $err stderr: diagnostics, never part of the protocol
@@ -437,8 +455,22 @@ final class Worker implements CallPlane
      */
     public function run(callable $handler): void
     {
-        $this->httpHandler = $handler;
+        // **The handshake happens once.** A second `run()` ? a program that called `run()` and then
+        // `serveWebSocket()`, which used to start a second loop ? would send a second `HELLO_ACK` after
+        // the server had already begun sending frames, and the server would read it as a desynchronised
+        // worker rather than as the harmless no-op it is meant to be. So the second call registers its
+        // handler and returns.
+        //
+        // The guard is *before* the assignment on purpose. `serveWebSocket()` is `onWebSocket()` plus
+        // `run()` with a 404 fallback, so a program that called `run($pageHandler)` and then
+        // `serveWebSocket($socketHandler)` must not have that page handler replaced by the fallback —
+        // the documented promise is that such a worker still serves pages. Registering first and
+        // checking second would make the fallback — the second call — win.
+        if ($this->handshaken) {
+            return;
+        }
 
+        $this->httpHandler = $handler;
         $this->handshake();
 
         while (!$this->stopping) {
@@ -494,6 +526,180 @@ final class Worker implements CallPlane
                     );
             }
         }
+    }
+
+    /**
+     * Handle WebSocket events until the server closes the connection.
+     *
+     * ```php
+     * $worker->serveWebSocket(function (WebSocket $socket, Worker $worker): ?string {
+     *     return match ($socket->event) {
+     *         WebSocket::OPEN => null,                      // authenticated; no greeting to send
+     *         WebSocket::MESSAGE => $socket->json()['text'] ?? null,
+     *         WebSocket::CLOSE => null,                     // nothing to say to a closed connection
+     *     };
+     * });
+     * ```
+     *
+     * The return value is the message sent back: a string for a frame, `null` for nothing. It is sent as
+     * the *same type* the client sent ? a text message gets a text frame ? which is the right answer for
+     * a reply and needs no flag. To send binary from a handler that received text, use
+     * {@see WebSocket::send()} inside the handler and return `null`.
+     *
+     * **`serveWebSocket` also serves ordinary HTTP requests if `run()`'s handler was registered.** The
+     * two are not exclusive: a site with an endpoint on `/ws` still serves pages, and a worker whose only
+     * job was sockets would still be sent them.
+     */
+    public function serveWebSocket(callable $handler): void
+    {
+        $this->onWebSocket($handler);
+
+        $this->run(static fn (Request $request): Response => Response::text(
+            "this worker serves WebSocket connections; an HTTP request reached it because its\n"
+            . "backend has no HTTP route and this process no HTTP handler\n",
+            404,
+        ));
+    }
+
+    /**
+     * Register the handler a WebSocket event reaches, without starting the loop.
+     *
+     * The sibling of [`Worker::onCall`] and [`Worker::onGrpc`], and it exists for the same reason: a
+     * worker that serves **both** pages and sockets registers both and then calls `run()`, because
+     * `run()` is what installs the loop and it can only be installed once. `serveWebSocket()` is the
+     * shortcut for a worker that serves only sockets.
+     *
+     * ```php
+     * $worker->onWebSocket($sendMessage);
+     * $worker->run($servePage);          // one loop, two kinds of work
+     * ```
+     */
+    public function onWebSocket(callable $handler): void
+    {
+        $this->websocketHandler = $handler;
+    }
+
+    /**
+     * Answer one WebSocket event, and put the reply ? if any ? on the wire.
+     *
+     * # Why the reply is a `RESPONSE` and not a frame type of its own
+     *
+     * Because the worker protocol's exchange is one shape: a request is answered by a response head, its
+     * bodies and an `END`. An event *is* a request ? see `volucer-server`'s translation ? so its answer is
+     * an ordinary response, and the only thing the server reads differently is that it turns the body
+     * into a frame instead of writing it to a socket. A second exchange would be a second way to be
+     * wrong, on the path that has the least room for one.
+     *
+     * # Why an exception does not close the connection
+     *
+     * A handler that failed served *one message* badly. Closing the socket would make an application bug
+     * look like a network failure to every client, and the client cannot retry a connection it did not
+     * choose to close. So the failure is diagnosed and answered with an empty body, and the connection
+     * stays open ? a handler that wants the client gone calls {@see WebSocket::close()}.
+     *
+     * @param array<string, mixed> $metadata the request head, with its `websocket` field validated by the caller
+     */
+    private function serveWebSocketEvent(Header $header, array $metadata, string $body): void
+    {
+        /** @var array{connection: int, kind: string, binary?: bool} $event */
+        $event = $metadata['websocket'];
+
+        // The site travels as a header rather than as a parameter, so it is read the same way every
+        // other header is: one spelling for one fact.
+        $socket = new WebSocket(
+            $this,
+            (string) ($this->headerValue($metadata, 'x-volucer-site') ?? ''),
+            (int) ($event['connection'] ?? 0),
+            $this->stringField($metadata, 'uri', '/'),
+            (string) ($event['kind'] ?? WebSocket::MESSAGE),
+            $body,
+            (bool) ($event['binary'] ?? false),
+            $this->wsProtocol($metadata),
+            $this->rawHeaderPairs($metadata),
+        );
+
+        $started = hrtime(true);
+        $reply = null;
+        $failed = false;
+
+        try {
+            $handler = $this->websocketHandler;
+            if ($handler === null) {
+                throw new ProtocolException(
+                    'a WebSocket event arrived at a worker that registered no WebSocket handler; '
+                    . 'call Worker::serveWebSocket()',
+                );
+            }
+            $reply = $handler($socket, $this);
+        } catch (\Throwable $exception) {
+            $failed = true;
+            $this->diagnose(sprintf(
+                'uncaught %s while serving a WebSocket %s: %s in %s:%d',
+                $exception::class,
+                $socket->event,
+                $exception->getMessage(),
+                $exception->getFile(),
+                $exception->getLine(),
+            ));
+            // Captured output is discarded for an event: it is not the reply, and letting it stand in
+            // for one would send a `var_dump` to a client as its message. The capture is still closed
+            // here so the buffer depth is balanced for the next request.
+            $this->endCapture();
+        }
+
+        if (!$failed) {
+            $this->endCapture();
+        }
+
+        // **A `close` is never answered.** The connection is what the reply would travel on, and there
+        // is nothing to send it on ? so the exchange is completed with an empty body purely to release
+        // the server's request slot.
+        if ($socket->event === WebSocket::CLOSE) {
+            $reply = null;
+        }
+
+        $payload = is_string($reply) ? $reply : '';
+        // `app_status` is `1` on a failure, which the server does not act on for a frame ? it is reported
+        // so an operator can see how many events a handler is losing without closing anything.
+        $this->respond(
+            Response::text($payload, 200),
+            $failed ? 1 : 0,
+            (int) ((hrtime(true) - $started) / 1000),
+        );
+    }
+
+    /**
+     * The negotiated subprotocol, which the server sends as a header rather than as a field.
+     *
+     * Read from the request head's headers because a handshake *is* a request: its
+     * `Sec-WebSocket-Protocol` is the answer the server chose, and repeating it as a JSON field would be
+     * two spellings of one fact.
+     *
+     * @param array<string, mixed> $metadata
+     */
+    private function wsProtocol(array $metadata): ?string
+    {
+        return $this->headerValue($metadata, 'sec-websocket-protocol');
+    }
+
+    /**
+     * The request head's headers as the list an application sees, names as sent.
+     *
+     * @param array<string, mixed> $metadata
+     * @return list<array{0: string, 1: string}>
+     */
+    private function rawHeaderPairs(array $metadata): array
+    {
+        $pairs = [];
+        if (isset($metadata['headers']) && is_array($metadata['headers'])) {
+            foreach ($metadata['headers'] as $pair) {
+                if (is_array($pair) && count($pair) === 2) {
+                    $pairs[] = [(string) $pair[0], (string) $pair[1]];
+                }
+            }
+        }
+
+        return $pairs;
     }
 
     /**
@@ -673,8 +879,22 @@ final class Worker implements CallPlane
         }
 
         $started = hrtime(true);
-        // Capture HTTP output; gRPC output is discarded rather than treated as a message.
+        // **Capture the application's output for every kind of request.** For HTTP it becomes the body
+        // when the handler echoes; for gRPC and for a WebSocket event it is never the reply, but it
+        // still has to be captured, because stdout *is* the protocol channel — a handler that printed
+        // would otherwise interleave its text with encoded frames and desynchronise the server.
         $this->beginCapture();
+
+        // **A WebSocket event leaves the HTTP path entirely**, and it does so *after* `beginCapture`
+        // rather than above it. Its reply is a frame rather than a response head, so the capture is
+        // what keeps a handler that echoed or `var_dump`ed from sending that text as the frame — the
+        // same rule the gRPC and job paths follow. The superglobals below are deliberately not
+        // installed: an event is not an HTTP request.
+        if (isset($metadata['websocket']) && is_array($metadata['websocket'])) {
+            $this->serveWebSocketEvent($header, $metadata, $body);
+
+            return;
+        }
 
         // Install globals for HTTP requests and clear them in finally to prevent state leaking.
         $this->currentPost = $multipart?->post() ?? [];
@@ -1387,6 +1607,8 @@ final class Worker implements CallPlane
      */
     private function handshake(): void
     {
+        $this->handshaken = true;
+
         while (true) {
             $header = $this->readHeader();
             if ($header === null) {
@@ -1460,6 +1682,23 @@ final class Worker implements CallPlane
             // a deployment can tell whether the pool it is talking to has turned over yet — a pid
             // cannot say that, because a pid changes on every recycle whether or not the code did.
             'boot_id' => $this->bootId,
+            // **This worker can serve a WebSocket connection's events.** The server routes an
+            // `open`, `message` or `close` to a worker only when every slot advertised this, and it
+            // refuses the handshake when one did not — so a client retries instead of believing it is
+            // connected to an application that cannot answer.
+            //
+            // The direction of the rule is the one `stream_request_body` and `answers_ping` follow,
+            // and for the sharper of their two reasons: an SDK that predates the field decodes it as
+            // `false` and is simply never offered a connection, whereas a server that routed one
+            // anyway would send a `REQUEST` carrying a `websocket` field the older SDK does not know
+            // — a request it would serve as an ordinary page request and answer with HTML.
+            //
+            // **Computed, not the literal `true`.** A worker that registered no WebSocket handler —
+            // an HTTP-only worker calling `run($pageHandler)`, or a `grpc()` worker — cannot serve an
+            // event, and advertising the capability anyway would have the server route events to it
+            // that its `serveWebSocketEvent` then refuses with an empty reply. Registration always
+            // happens before `run()`, so `websocketHandler` is known here, at the handshake.
+            'websocket' => $this->websocketHandler !== null,
         ]);
 
         if ($offer) {

@@ -11,6 +11,24 @@ listed here as unreleased is not installed by anyone until the tag exists.
 
 ### Added
 
+- **Server-owned WebSockets.** `Worker::serveWebSocket($handler)` serves sockets on `worker` and
+  `attach` backends; `Worker::onWebSocket($handler)` registers the handler so a worker can serve pages
+  and sockets. Events provide a `WebSocket` object with the connection ID, event type, message, and
+  handshake URI and headers on `open`, allowing authentication at connection time. The return value
+  sends the reply frame; handler errors are reported without closing the connection.
+
+  Volucer owns the socket and parses RFC 6455 frames, so idle connections use no worker slot. Each
+  message is handled as an ordinary request, and the handshake advertises the `websocket` capability so
+  only compatible workers receive events.
+
+  `WebSocket::send()`, `sendTo()`, and `publish()` send to connections or channels;
+  `join()`, `leave()`, and `channels()` manage membership. `close()` closes with a code, and
+  `connectionCount()` reports the count. `publish()` reaches all channel members in one round trip;
+  its `closed` result identifies slow clients disconnected with `1011`.
+
+- **`Rpc::websocket()` and `WebsocketClient`** let cron jobs, queue consumers, and CLI tools use the
+  same `websocket.*` namespace over `[rpc]`, targeting connections or channels without a worker slot.
+
 - **Supervisor boot IDs.** `Supervisor::bootId()` and each child's `HELLO_ACK.boot_id` expose the
   shared Unix-millisecond timestamp set before the first fork. `Worker::setBootId()` sets the value
   for supervised workers; standalone workers retain `0`.
@@ -19,16 +37,13 @@ listed here as unreleased is not installed by anyone until the tag exists.
 
 - **Relay handover is inode-aware.** Supervisors publish the socket path atomically, remove it on
   exit only while they own it, and drain when a successor replaces it.
-- **Supervisor signal handling is explicit.** `SIGHUP` and `SIGUSR1` are ignored with guidance to
-  use `SIGUSR2`, which gracefully stops the master after draining workers. Children restore the
-  signals handled by the master. On Windows there are none of these signals: a worker or attach
-  deployment there is rolled with `volucer workers restart`, or by restarting the process.
-- **The Windows story is documented rather than implied.** `Supervisor` needs `ext-pcntl`, and a
-  Windows relay cannot be a unix socket path, so the README now states what each platform supports
-  — including that a master on Windows has no OPcache to share with its children, which removes the
-  reason to prefer `attach` there at all.
-- **`RpcTest` runs on Linux and Windows.** It tries `AF_UNIX` socket pairs first, with the existing
-  fallback for Windows.
+- **Supervisor signal handling is explicit.** `SIGHUP` and `SIGUSR1` direct operators to `SIGUSR2`,
+  which gracefully stops the master after workers drain. Children restore the master's signals.
+  Windows deployments use `volucer workers restart` or restart the process.
+- **Windows support is documented.** The README describes `Supervisor`'s `ext-pcntl` requirement,
+  relay limitations, and the lack of shared OPcache between a Windows master and its children.
+- **`RpcTest` runs on Linux and Windows**, preferring `AF_UNIX` socket pairs with the existing
+  Windows fallback.
 
 ## [0.4.2] - 2026-11-16
 

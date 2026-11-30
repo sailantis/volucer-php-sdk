@@ -533,6 +533,8 @@ return StreamedResponse::events(static function (): \Generator {
 | `kv($storage = 'default')`         | a handle to a key-value storage — see `docs/08-SERVICES.md` in the server                                                                     |
 | `lock()`                           | a handle to the resource locks                                                                                                                |
 | `queue($pipeline)`                 | a handle to a queue, from the producer's side                                                                                                 |
+| `onWebSocket($handler)`            | register what answers a WebSocket event, without starting the loop ? see [`WebSocket`](#websocket)                                            |
+| `serveWebSocket($handler)`         | register it *and* serve until EOF; for a worker that serves only sockets                                                                      |
 
 ### `Rpc`
 
@@ -555,6 +557,7 @@ $rpc->queue('mail')->push('{"to":"a@b"}');
 | `Rpc::connect($address?, $token?, $timeout?)` | build one, from the request's environment unless overridden |
 | `call($name, $params)`                        | one round trip                                              |
 | `kv()`, `lock()`, `queue()`                   | the same handles `Worker` returns                           |
+| `websocket()`                                | reach live connections ? see [`WebsocketClient`](#websocket) |
 | `lastCallError()`, `lastCallWasUnknown()`     | why a call failed, and whether it may have taken effect     |
 | `close()`                                     | drop the socket; the next call reconnects                   |
 | `address()`                                   | which call plane this is, for a diagnostic                  |
@@ -577,6 +580,87 @@ Two consequences of the transport are worth knowing, and both differ from `Worke
   times out after the call was written may still have been served; a connection that was never
   established certainly was not. The client distinguishes them, so a retry is a decision rather than
   a gamble.
+
+### `WebSocket`
+
+For `worker` and `attach` backends, Volucer owns the WebSocket connection and invokes your handler for
+events and messages. It handles the handshake, RFC 6455 frames, pings, and close codes. Each message
+becomes an ordinary request whose body is the message, preserving the pool's one-request-at-a-time
+model. Idle connections use no PHP worker slot; a message uses one while its handler runs.
+
+Configure the endpoint in the server's `volucer.toml`:
+
+```toml
+[sites.example.websockets]
+path     = "/ws"
+backend  = "app"          # must be a `worker` or `attach` backend
+subprotocols = ["chat.v1"]
+```
+
+and serve it:
+
+```php
+$worker->serveWebSocket(function (WebSocket $socket, Worker $worker): ?string {
+    if ($socket->event === WebSocket::OPEN) {
+        $socket->join('lobby');   // authenticated: the URI and headers are the client's, so read the
+                                  // token here. `join()` returns void, so it cannot be a match arm.
+        return null;              // an `open` may also send a greeting by returning a string
+    }
+
+    return match ($socket->event) {
+        WebSocket::MESSAGE => handle($socket->json(), $socket),
+        WebSocket::CLOSE   => null,   // free per-connection state here
+        default            => null,
+    };
+});
+```
+
+The return value determines the reply: a string sends a frame with the same type as the incoming frame;
+`null` sends nothing. `CLOSE` events cannot be answered. If a handler throws, the error is reported and
+an empty response is sent; the connection remains open. Close it deliberately with
+`$socket->close(1008)`.
+
+A worker that serves **pages and sockets** registers both and calls `run()` once:
+
+```php
+$worker->onWebSocket($handleMessage);
+$worker->run($servePage);
+```
+
+| `WebSocket` member                     | Purpose                                                                                  |
+| -------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `$event`                               | `OPEN`, `MESSAGE` or `CLOSE`                                                             |
+| `$connection`                          | This connection's ID, used by `sendTo()` and `except`                                  |
+| `$payload`, `$binary`, `json()`        | Message bytes, frame type, and decoded JSON (`null` if it is not JSON)                  |
+| `$uri`, `query()`, `header($name)`     | Handshake request target, decoded query, and client headers                             |
+| `$protocol`, `$site`                   | Negotiated subprotocol and owning site                                                  |
+| `send($payload, $binary?)`             | Send a frame on this connection                                                         |
+| `sendTo($connection, $payload, ?)`     | Send to another connection by ID                                                        |
+| `publish($channel, $payload, ?)`       | Send to every connection in a channel                                                   |
+| `join()`, `leave()`, `channels()`      | Manage channel membership in the server registry                                       |
+| `close($code)`, `connectionCount()`    | Close with a code; count connections                                                    |
+
+`publish()` sends to a channel in one call, with no worker slot per recipient. It returns
+`['delivered' => n, 'closed' => [...]]`; `closed` lists clients that could not keep up and are being
+disconnected with `1011`.
+
+> **PHP handles events; it does not poll sockets.** Between requests, the worker waits for work. A handler
+> can send through the `WebSocket` helpers, while a cron job or queue consumer can publish through
+> `Rpc::websocket()`. Volucer delivers to each recipient without a separate PHP call.
+
+### `WebsocketClient`
+
+Use `WebsocketClient` from a process that does not serve requests, such as a cron job, queue consumer, or
+CLI tool:
+
+```php
+$rpc = Rpc::connect();
+$sent = $rpc->websocket()->publish('lobby', json_encode(['text' => 'the market opened']));
+```
+
+It targets connections by channel or ID: `publish($channel, ?)`, `send($connection, ?)`,
+`close($connection, $code)`, `connections($channel?)`, and `channels()`. These methods use the same
+`websocket.*` calls as worker handlers. The backend's `services` must include `websocket` to grant access.
 
 ### `Supervisor`
 

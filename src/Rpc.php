@@ -167,6 +167,27 @@ final class Rpc implements CallPlane
         return new Jobs($this, $pipeline);
     }
 
+    /**
+     * Return a handle for reaching live WebSocket connections.
+     *
+     * **This is the call that a process with no worker slot needs.** A queue consumer, a cron script, a
+     * CLI tool ? none of them serves requests, so none of them can be *asked* to answer a WebSocket event.
+     * What they can do is reach a connection that is already open, and that is this: one `CALL` over
+     * `[rpc]`, and the server's registry fans out to every socket in the channel with no PHP involved per
+     * recipient.
+     *
+     * The backend this token was issued for must be granted `websocket` in its `services`.
+     *
+     * ```php
+     * $rpc = new Rpc($address, $token);
+     * $rpc->websocket()->publish('lobby', json_encode(['text' => 'hello']));
+     * ```
+     */
+    public function websocket(): WebsocketClient
+    {
+        return new WebsocketClient($this);
+    }
+
     // -------------------------------------------------------------------- calls
 
     /**

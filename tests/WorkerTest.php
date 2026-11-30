@@ -26,6 +26,7 @@ use Volucer\MessageType;
 use Volucer\Request;
 use Volucer\Response;
 use Volucer\StreamedResponse;
+use Volucer\WebSocket;
 use Volucer\Worker;
 
 /**
@@ -2722,6 +2723,263 @@ Assert::throws(
     },
     'a declared length that is not met is still refused',
     'declared bytes',
+);
+
+
+// ---------------------------------------------------------------- WebSocket events
+
+/**
+ * The frames a server sends for one WebSocket event: a `REQUEST` and, when there is a message, its body.
+ *
+ * The body is the *message* ? that is the whole translation ? so an event without one sends no `BODY`
+ * frame, and a `body_len` of zero with no frame is the correctly empty case.
+ *
+ * @param array<string, mixed> $event
+ * @param list<array{0: string, 1: string}> $headers
+ * @return list<array{0: int, 1: int, 2?: mixed, 3?: int}>
+ */
+function websocket_request(int $id, array $event, string $body = '', array $headers = []): array
+{
+    $frames = [[MessageType::REQUEST, $id, [
+        'method' => 'GET',
+        'uri' => '/ws?room=7',
+        'headers' => $headers,
+        'remote_addr' => '',
+        'script_filename' => '/ws',
+        'body_len' => strlen($body),
+        'https' => false,
+        'websocket' => $event,
+    ]]];
+
+    if ($body !== '') {
+        $frames[] = [MessageType::BODY, $id, $body, Header::FLAG_LAST];
+    }
+
+    return $frames;
+}
+
+/**
+ * Run a worker in `serveWebSocket` mode, with the reply it produced.
+ *
+ * The frames are checked for the exchange shape rather than for one payload, because what this asserts
+ * is that an event leaves the HTTP path entirely: a `RESPONSE` whose body is the handler's return value,
+ * and an `END` ? no status line, no header block, no `Content-Length`.
+ *
+ * @param array<string, mixed> $event
+ * @param list<array{0: string, 1: string}> $headers
+ * @return array{frames: list<array{header: Header, payload: string}>, reply: string, answer: string|null, stderr: string}
+ */
+function run_socket_worker(array $event, string $body = '', array $headers = [], ?callable $capture = null): array
+{
+    $in = server_stream([
+        A_HELLO,
+        ...websocket_request(1, $event, $body, $headers),
+    ]);
+    $out = sink();
+    $err = sink();
+
+    $worker = new Worker($in, $out, $err);
+    $answer = null;
+    // The handler's *return value* is the reply, so it is captured separately from `$answer` ? which is
+    // the socket the call was made with, for the assertions about the shape it was handed.
+    $reply = null;
+    $worker->serveWebSocket(static function (WebSocket $socket, Worker $worker) use (&$answer, &$reply, $capture): ?string {
+        $answer = $socket;
+        $reply = $capture === null ? null : $capture($socket, $worker);
+
+        return is_string($reply) ? $reply : null;
+    });
+
+    $raw = drained($out);
+
+    return [
+        'frames' => parse_frames($raw),
+        'raw' => $raw,
+        'reply' => implode('', payloads_of(parse_frames($raw), MessageType::BODY)),
+        'answer' => $answer instanceof WebSocket ? $answer->event : null,
+        'socket' => $answer,
+        'stderr' => drained($err),
+    ];
+}
+
+/**
+ * Run a worker that registered a WebSocket handler but also serves pages, and return its frames.
+ *
+ * Exists so a test can read the handshake's `HELLO_ACK` — specifically the advertised `websocket`
+ * capability — from a worker that registered a handler. `serveWebSocket()` is the shortcut that
+ * registers and loops in one call, which is exactly what these tests need: a handler registered
+ * *before* the handshake, so the capability reflects it.
+ *
+ * @return array{frames: list<array{header: Header, payload: string}>, raw: string, stderr: string}
+ */
+function run_worker_with_socket_handler(): array
+{
+    $in = server_stream([A_HELLO]);
+    $out = sink();
+    $err = sink();
+
+    $worker = new Worker($in, $out, $err);
+    $worker->serveWebSocket(static fn (): ?string => null);
+
+    $raw = drained($out);
+
+    return [
+        'frames' => parse_frames($raw),
+        'raw' => $raw,
+        'stderr' => drained($err),
+    ];
+}
+
+// **A message's reply is a frame, not a response.** The body of the `RESPONSE` is the handler's return
+// value, and there is no header block anywhere ? which is what lets the server hand it to the socket
+// rather than to an HTTP writer.
+$message = run_socket_worker(
+    ['connection' => 17, 'kind' => 'message', 'binary' => false],
+    'hello',
+    [['Authorization', 'Bearer t']],
+    static fn (WebSocket $socket): string => $socket->payload,
+);
+Assert::same('message', $message['answer'], 'a message event reaches the WebSocket handler');
+Assert::same('hello', $message['reply'], 'and the return value becomes the reply body');
+Assert::same(1, count(json_of($message['frames'], MessageType::RESPONSE)), 'the exchange is one RESPONSE');
+Assert::same(1, count(json_of($message['frames'], MessageType::END)), 'completed by an END');
+
+// **The connection id, the URI and the client's own headers** ? everything a handler needs to
+// authenticate at `open` and to address another connection later.
+$captured = null;
+run_socket_worker(
+    ['connection' => 99, 'kind' => 'message', 'binary' => true],
+    "\x01\x02",
+    [['X-Token', 'abc']],
+    static function (WebSocket $socket) use (&$captured): string {
+        $captured = $socket;
+
+        return '';
+    },
+);
+Assert::same(99, $captured->connection, 'the connection id is the one the server numbers');
+Assert::same('/ws?room=7', $captured->uri, 'the handshake URI reaches the handler');
+Assert::same(true, $captured->binary, 'so does the frame type');
+Assert::same("\x01\x02", $captured->payload, 'and the bytes, unreinterpreted');
+Assert::same('abc', $captured->header('x-token'), 'and the client\'s headers, case-insensitively');
+Assert::same('7', $captured->query()['room'] ?? null, 'and the query, decoded');
+
+// **A `close` is answered with nothing.** There is nowhere to send a reply, and a worker that sent one
+// would leave the server waiting on an event that has already ended.
+$closed = run_socket_worker(['connection' => 5, 'kind' => 'close'], '', [], static fn (): string => 'ignored');
+Assert::same('', $closed['reply'], 'a close is answered with no body');
+Assert::same(1, count(json_of($closed['frames'], MessageType::RESPONSE)), 'but the exchange still completes');
+
+// An `open` may greet the client, which is the ordinary use of its reply.
+$opened = run_socket_worker(['connection' => 5, 'kind' => 'open'], '', [], static fn (): string => 'welcome');
+Assert::same('welcome', $opened['reply'], 'an open reply reaches the client');
+
+// **A handler that throws does not close the connection.** One message was served badly; the socket is
+// still the client\'s, and closing it would make an application bug look like a network failure.
+$failed = run_socket_worker(
+    ['connection' => 5, 'kind' => 'message'],
+    'x',
+    [],
+    static function (): string {
+        throw new RuntimeException('a handler bug');
+    },
+);
+Assert::same(1, count(json_of($failed['frames'], MessageType::END)), 'the exchange completes despite the failure');
+Assert::contains('a handler bug', $failed['stderr'], 'and the failure is diagnosed rather than swallowed');
+
+// **A handler that echoes does not leak its output into the frame stream.** A WebSocket event does not
+// reach the HTTP path, but stdout is still the protocol channel, so a handler that `echo`ed or
+// `var_dump`ed would otherwise write its text between encoded frames and desynchronise the server. The
+// reply is the return value and nothing else.
+//
+// An in-memory `$out` cannot observe an `echo` — PHP sends it to stdout, not to the worker's stream — so
+// the test opens *its own* buffer around the run. If the worker fails to capture, the handler's output
+// escapes into this buffer and is visible here; if the worker captures (and discards) it, the buffer stays
+// empty. That is the same shape the subprocess test in `ExitTest.php` asserts against, without a fork.
+ob_start();
+$leaking = run_socket_worker(
+    ['connection' => 5, 'kind' => 'message'],
+    'hi',
+    [],
+    static function (): string {
+        echo 'LEAKED-MARKER';
+
+        return 'the reply';
+    },
+);
+$escaped = (string) ob_get_clean();
+Assert::same('', $escaped, 'a WebSocket handler\'s echo never reaches stdout');
+Assert::same('the reply', $leaking['reply'], 'and the reply is still the handler\'s return value');
+
+// **`serveWebSocket` still serves ordinary pages.** A site with an endpoint on `/ws` has other paths, and
+// a worker whose handler was registered through `run()` keeps answering them ? so the same worker serves
+// a frame and a page, which is what makes one backend able to hold both.
+$in = server_stream([
+    A_HELLO,
+    ...websocket_request(1, ['connection' => 1, 'kind' => 'message'], 'hi'),
+    [MessageType::REQUEST, 2, [
+        'method' => 'GET',
+        'uri' => '/page',
+        'headers' => [],
+        'remote_addr' => '127.0.0.1',
+        'script_filename' => 'index.php',
+        'body_len' => 0,
+        'https' => false,
+    ]],
+]);
+$out = sink();
+$worker = new Worker($in, $out, sink());
+// **Registered before `run()`, because `run()` is the loop.** This is the two-handler shape: one worker, one
+// loop, and both kinds of work routed by what arrived.
+$worker->onWebSocket(static fn () => 'a frame');
+$worker->run(static fn () => Response::text('a page'));
+$frames = parse_frames(drained($out));
+Assert::same(
+    ['a frame', 'a page'],
+    payloads_of($frames, MessageType::BODY),
+    'one worker serves a frame and a page, in the order the server asked',
+);
+
+// **A second `run()` does not clobber the handler the first one installed.** `serveWebSocket()` is
+// `onWebSocket()` plus `run()` with a 404 fallback, so a program that calls `run($pageHandler)` and then
+// `serveWebSocket($socketHandler)` — the order the two methods' own docs allow — must keep serving pages.
+// The handshake is done by then, so the second `run()` returns before recording its fallback; an
+// assignment before the guard would let the fallback win and turn every later page into a 404.
+//
+// Asserted through the registered handler rather than through a served page, because the loop of a second
+// `run()` cannot be reached in a test: the first one drains the stream and stops on EOF. What the fix
+// actually guarantees is *which handler is registered*, so that is what is read here — with reflection,
+// since the field is private and is not public API for the sake of a test.
+$handlerField = new ReflectionProperty(Worker::class, 'httpHandler');
+$handlerField->setAccessible(true);
+
+$in = server_stream([A_HELLO]);
+$out = sink();
+$worker = new Worker($in, $out, sink());
+$pageHandler = static fn () => Response::text('the page');
+$worker->run($pageHandler);
+$afterFirst = $handlerField->getValue($worker);
+
+$worker->serveWebSocket(static fn () => 'a frame');   // a second `run()`: registers, does not loop again
+Assert::true(
+    $handlerField->getValue($worker) === $afterFirst,
+    'a second run() leaves the handler the first one installed in place',
+);
+
+// **The capability is advertised only when a handler exists.** A worker that registered none cannot serve
+// an event, so claiming it can would have the server route one to it and read the empty reply as silence.
+$httpOnly = run_worker(array_merge([A_HELLO], a_get('/cap')), static fn () => Response::text('ok'));
+Assert::same(
+    false,
+    json_of($httpOnly['frames'], MessageType::HELLO_ACK)[0]['websocket'],
+    'an HTTP-only worker does not advertise the websocket capability',
+);
+
+$socketWorker = run_worker_with_socket_handler();
+Assert::same(
+    true,
+    json_of($socketWorker['frames'], MessageType::HELLO_ACK)[0]['websocket'],
+    'a worker that registered a WebSocket handler advertises it',
 );
 
 exit(Assert::report('worker behaviour'));
