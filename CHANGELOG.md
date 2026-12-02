@@ -9,6 +9,8 @@ listed here as unreleased is not installed by anyone until the tag exists.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-02
+
 ### Added
 
 - **Server-owned WebSockets.** `Worker::serveWebSocket($handler)` serves sockets on `worker` and
