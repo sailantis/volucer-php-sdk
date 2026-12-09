@@ -7,7 +7,7 @@ All notable changes to `sailantis/volucer-worker` are recorded here. The format 
 Versions are also tagged in git, and `composer require` resolves to the highest tag — so a fix
 listed here as unreleased is not installed by anyone until the tag exists.
 
-## [Unreleased]
+## [0.7.0] - 2026-12-09
 
 ### Added
 
