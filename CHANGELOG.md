@@ -7,6 +7,21 @@ All notable changes to `sailantis/volucer-worker` are recorded here. The format 
 Versions are also tagged in git, and `composer require` resolves to the highest tag — so a fix
 listed here as unreleased is not installed by anyone until the tag exists.
 
+## [Unreleased]
+
+### Added
+
+- **`Volucer\Grpc\ServiceRegistry`** loads an application's gRPC registrations from
+  `grpc-services.php` in the project root: `load(ServiceDispatcher, string $projectRoot)` applies
+  the file's callable to the supplied dispatcher and returns it. If the file is absent, the
+  dispatcher remains empty and calls return `UNIMPLEMENTED`. The file must return a callable;
+  otherwise, loading fails during boot before the first call.
+
+  The registry is framework-agnostic: the dispatcher already provides the resolver that builds
+  handlers, so loading the file does not require a container. The `azera-volucer`, `laravel-volucer`,
+  `symfony-volucer`, and `spiral-volucer` adapters now use this registry for registration loading
+  and retain their dispatcher-specific setup.
+
 ## [0.6.0] - 2026-12-09
 
 ### Added

@@ -554,6 +554,7 @@ package is needed either way. Applications that serve only HTTP do not need a co
 ```php
 use Volucer\Grpc\Context;
 use Volucer\Grpc\ServiceDispatcher;
+use Volucer\Grpc\ServiceRegistry;
 use Volucer\Worker;
 
 $dispatcher = new ServiceDispatcher(
@@ -562,7 +563,9 @@ $dispatcher = new ServiceDispatcher(
     // Optional error logger; defaults to error_log().
     static fn (string $message, \Throwable $e): void => error_log($message),
 );
-$dispatcher->service('greeter.Greeter', Greeter::class);
+
+// Apply `grpc-services.php` from the project root, if the application has one.
+ServiceRegistry::load($dispatcher, __DIR__);
 
 Worker::connect()->onGrpc($dispatcher->handle(...)); // Use ->grpc() to serve only gRPC calls.
 ```
@@ -585,6 +588,7 @@ type declaration.
 | Type | Purpose |
 | --- | --- |
 | `Volucer\Grpc\ServiceDispatcher` | Registers services; `handle(Request): GrpcResponse` handles one call. |
+| `Volucer\Grpc\ServiceRegistry` | Reads `grpc-services.php` from the project root and applies it to a dispatcher. |
 | `Volucer\Grpc\ServiceMethod` | Binds a reflected method; created by the dispatcher. |
 | `Volucer\Grpc\MessageFramer` | Adds or removes the five-byte message prefix with `frame()` and `unframe()`. |
 | `Volucer\Grpc\Context` | Provides metadata (request headers without the HTTP envelope), peer address, cookies, TLS status, and wrapper values. |
