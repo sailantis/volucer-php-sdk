@@ -9,6 +9,26 @@ listed here as unreleased is not installed by anyone until the tag exists.
 
 ## [Unreleased]
 
+### Added
+
+- **`Volucer\Grpc\ServiceDispatcher`** handles service registration, handler-method
+  discovery, message framing, and exception-to-status mapping.
+  `handle(Request): GrpcResponse` handles one call without throwing. A resolver
+  callable supplied by the application resolves handlers once during registration.
+- **gRPC support types:** `ServiceMethod`, `MessageFramer`, `Context`, and
+  `GrpcStatusException` are public for use outside the dispatcher. `Context` exposes
+  call metadata (request headers without the HTTP envelope), peer address, cookies,
+  scheme, and values added by wrappers.
+
+  The SDK does not include or require a protobuf codec. Messages must provide
+  `mergeFromString(string): void` and `serializeToString(): string`, as
+  `protoc`-generated classes do. Applications can use `google/protobuf` or
+  `ext-protobuf`; HTTP-only applications do not need a codec.
+- **Handler discovery uses method signatures, not interfaces.** Public methods with
+  the signature `(Context $ctx, Req $in): Reply` are RPC methods when `Req` and
+  `Reply` are message classes. Generated service interfaces are not required and
+  cannot be implemented because they use a different context type.
+
 ## [0.5.0] - 2026-12-02
 
 ### Added

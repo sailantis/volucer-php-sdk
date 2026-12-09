@@ -13,7 +13,7 @@ The protocol link above is pinned to a commit rather than to a branch: a branch 
 silently start describing a later protocol than the one this release implements.
 
 It is **stdlib-only**. No extensions, no FFI, no build step, and no Composer requirement just to
-_run_ a worker. The whole SDK is four small classes and a codec.
+_run_ a worker. The core is a handful of classes and a codec; the gRPC dispatcher adds a few more.
 
 ## What it is not
 
@@ -521,20 +521,86 @@ return StreamedResponse::events(static function (): \Generator {
 
 ### `Worker`
 
-| Method                             | Purpose                                                                                                                                       |
-| ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Worker::create($in?, $out?)`      | bind explicit streams (default: stdio), force `display_errors=stderr`                                                                         |
-| `Worker::connect()`                | `create()`, but honour `VOLUCER_WORKER_SOCKET` when the server sets it (either `host:port` or `unix:/path`)                                   |
-| `run($handler)`                    | handshake, then serve until EOF                                                                                                               |
-| `emitLog($message, $level)`        | one log record, unsolicited                                                                                                                   |
-| `emitMetric($name, $value, $unit)` | one metric sample, unsolicited. `$name` must be a Prometheus name (`[a-zA-Z_][a-zA-Z0-9_]*`) and declared in the server's `[metrics.collect]` |
-| `recycle()`                        | ask the server to replace this worker after the request                                                                                       |
-| `currentRequestId()`               | the in-flight request id, for telemetry correlation                                                                                           |
-| `kv($storage = 'default')`         | a handle to a key-value storage — see `docs/08-SERVICES.md` in the server                                                                     |
-| `lock()`                           | a handle to the resource locks                                                                                                                |
-| `queue($pipeline)`                 | a handle to a queue, from the producer's side                                                                                                 |
-| `onWebSocket($handler)`            | register what answers a WebSocket event, without starting the loop ? see [`WebSocket`](#websocket)                                            |
-| `serveWebSocket($handler)`         | register it *and* serve until EOF; for a worker that serves only sockets                                                                      |
+| Method | Description |
+| --- | --- |
+| `Worker::create($in?, $out?)` | Use explicit streams (default: stdio) and send PHP errors to stderr. |
+| `Worker::connect()` | Create a worker and honor `VOLUCER_WORKER_SOCKET` when set (`host:port` or `unix:/path`). |
+| `run($handler)` | Perform the handshake and serve requests until EOF. |
+| `emitLog($message, $level)` | Send an unsolicited log record. |
+| `emitMetric($name, $value, $unit)` | Send an unsolicited metric. `$name` must match `[a-zA-Z_][a-zA-Z0-9_]*` and be declared in the server's `[metrics.collect]`. |
+| `recycle()` | Ask the server to replace the worker after the current request. |
+| `currentRequestId()` | Return the in-flight request ID for telemetry correlation. |
+| `kv($storage = 'default')` | Get a key-value storage handle; see the server's `docs/08-SERVICES.md`. |
+| `lock()` | Get a resource-lock handle. |
+| `queue($pipeline)` | Get a queue handle for producing messages. |
+| `onGrpc($handler)` | Register a gRPC handler without starting the worker loop; see [gRPC](#grpc). |
+| `grpc($handler)` | Register a gRPC handler and serve until EOF; for gRPC-only workers. |
+| `onWebSocket($handler)` | Register a WebSocket event handler without starting the loop; see [WebSocket](#websocket). |
+| `serveWebSocket($handler)` | Register a WebSocket handler and serve until EOF; for WebSocket-only workers. |
+
+### `gRPC`
+
+A gRPC call arrives as a worker request with content type `application/grpc`. The server routes it by
+`/pkg.Service/Method`, forwards the framed message, and moves the response's `grpc-status` and
+`grpc-message` headers into trailers. The SDK handles gRPC framing, binds handler methods by
+reflection, and maps exceptions to status codes.
+
+**The SDK does not include or require a protobuf codec.** Message classes must provide
+`mergeFromString(string): void` and `serializeToString(): string`, as `protoc`-generated classes do.
+Install `google/protobuf` or `ext-protobuf` in the application. Applications that serve only HTTP do
+not need a codec.
+
+```php
+use Volucer\Grpc\Context;
+use Volucer\Grpc\ServiceDispatcher;
+use Volucer\Worker;
+
+$dispatcher = new ServiceDispatcher(
+    // Resolve handler class names through the container.
+    static fn (string $class): object => new $class(),
+    // Optional error logger; defaults to error_log().
+    static fn (string $message, \Throwable $e): void => error_log($message),
+);
+$dispatcher->service('greeter.Greeter', Greeter::class);
+
+Worker::connect()->onGrpc($dispatcher->handle(...)); // Use ->grpc() to serve only gRPC calls.
+```
+
+```php
+final class Greeter
+{
+    public function SayHello(Context $ctx, HelloRequest $in): HelloReply
+    {
+        return new HelloReply(['message' => 'Hello ' . $in->getName()]);
+    }
+}
+```
+
+A handler method must be public and match `(Context $ctx, Req $in): Reply`, where `Req` and `Reply`
+are message classes. Other methods are ignored, so handlers can include helpers. The context
+parameter may use any type that accepts a `Context`, including `Context`, `object`, `mixed`, or no
+type declaration.
+
+| Type | Purpose |
+| --- | --- |
+| `Volucer\Grpc\ServiceDispatcher` | Registers services; `handle(Request): GrpcResponse` handles one call. |
+| `Volucer\Grpc\ServiceMethod` | Binds a reflected method; created by the dispatcher. |
+| `Volucer\Grpc\MessageFramer` | Adds or removes the five-byte message prefix with `frame()` and `unframe()`. |
+| `Volucer\Grpc\Context` | Provides metadata (request headers without the HTTP envelope), peer address, cookies, TLS status, and wrapper values. |
+| `Volucer\Grpc\GrpcStatusException` | Lets a handler select the status returned to the client. |
+
+Notes:
+
+- **Status handling:** Throw `GrpcStatusException` to choose a status. Other exceptions map to
+  `INTERNAL` and are passed to the configured logger; exception details are not sent to the client.
+- **Handler resolution:** Class-name handlers are resolved once during registration through the
+  resolver callable. Passing an instance skips resolution.
+- **Unary calls:** Each call carries one message. Requests with multiple frames are rejected with
+  `INVALID_ARGUMENT`.
+- **Service registration:** Register services, not individual methods. `service()` rejects a class
+  that has no methods matching the handler signature.
+- **Backend access:** Allow services with `grpc_services`, `grpc_proto`, or `grpc_serve_any` in the
+  backend configuration; otherwise the call is not routed to a worker.
 
 ### `Rpc`
 
