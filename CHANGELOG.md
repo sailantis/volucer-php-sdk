@@ -7,7 +7,7 @@ All notable changes to `sailantis/volucer-worker` are recorded here. The format 
 Versions are also tagged in git, and `composer require` resolves to the highest tag — so a fix
 listed here as unreleased is not installed by anyone until the tag exists.
 
-## [Unreleased]
+## [0.6.0] - 2026-12-09
 
 ### Added
 
@@ -28,19 +28,6 @@ listed here as unreleased is not installed by anyone until the tag exists.
   the signature `(Context $ctx, Req $in): Reply` are RPC methods when `Req` and
   `Reply` are message classes. Generated service interfaces are not required and
   cannot be implemented because they use a different context type.
-
-### Notes
-
-- **Protocol compatibility.** The SDK uses protocol version `1`, unchanged since
-  the first release, and works with released Volucer servers. Worker capabilities
-  (`no_checksum`, `stream_request_body`, `answers_ping`, `boot_id`) are optional
-  `HELLO_ACK` fields; older servers treat them as absent, and unknown fields are
-  ignored. Server and SDK versions can therefore advance independently: Volucer
-  `0.8.0` works with SDK `0.6.0`, as `0.5.0` did. Protocol version defines
-  compatibility.
-
-### Added
-
 - **A runnable gRPC example.** `example/serve-grpc.php` is a complete service —
   proto, generated classes, handler and backend TOML — and
   `example/grpc-client.php` drives it through real worker processes with no server
@@ -53,6 +40,16 @@ listed here as unreleased is not installed by anyone until the tag exists.
   so the example needs neither `protoc` nor an editor plugin — but it does need
   `composer install`, because a generated class cannot be constructed without the
   runtime it extends.
+
+### Notes
+
+- **Protocol compatibility.** The SDK uses protocol version `1`, unchanged since
+  the first release, and works with released Volucer servers. Worker capabilities
+  (`no_checksum`, `stream_request_body`, `answers_ping`, `boot_id`) are optional
+  `HELLO_ACK` fields; older servers treat them as absent, and unknown fields are
+  ignored. Server and SDK versions can therefore advance independently: Volucer
+  `0.8.0` works with SDK `0.6.0`, as `0.5.0` did. Protocol version defines
+  compatibility.
 
 ## [0.5.0] - 2026-12-02
 
