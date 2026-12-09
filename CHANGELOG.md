@@ -29,6 +29,16 @@ listed here as unreleased is not installed by anyone until the tag exists.
   `Reply` are message classes. Generated service interfaces are not required and
   cannot be implemented because they use a different context type.
 
+### Notes
+
+- **Protocol compatibility.** The SDK uses protocol version `1`, unchanged since
+  the first release, and works with released Volucer servers. Worker capabilities
+  (`no_checksum`, `stream_request_body`, `answers_ping`, `boot_id`) are optional
+  `HELLO_ACK` fields; older servers treat them as absent, and unknown fields are
+  ignored. Server and SDK versions can therefore advance independently: Volucer
+  `0.8.0` works with SDK `0.6.0`, as `0.5.0` did. Protocol version defines
+  compatibility.
+
 ## [0.5.0] - 2026-12-02
 
 ### Added

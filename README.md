@@ -888,6 +888,17 @@ failure: the warning went to stderr instead of into a frame.
 The protocol version is `1`. A worker and a server that disagree are caught at the handshake
 rather than on the first request.
 
+**Server compatibility.** Protocol version `1` is unchanged since the first release and works with
+released Volucer servers. Worker capabilities (`no_checksum`, `stream_request_body`, `answers_ping`,
+`boot_id`) are optional `HELLO_ACK` fields: older servers use their default values and ignore unknown
+fields. Server and SDK releases can advance independently; server `0.8.0` works with SDK `0.6.0`, as
+server `0.5.0` did. The protocol version defines compatibility, not the build number.
+
+Two limits are worth knowing. **`ext-pcntl` and `Volucer\Supervisor` are Unix-only**, so a supervisor
+deployment needs a Unix host; a `worker` backend does not. And **gRPC needs the server to be told which
+services it may route** (`grpc_services`, `grpc_proto` or `grpc_serve_any` in the backend table), or
+calls are refused before reaching a worker — the SDK side is only the worker's half.
+
 ### Skipping the checksum
 
 A server may offer, in its `HELLO`, to let the worker stop computing the per-frame CRC-32C. The
