@@ -25,8 +25,13 @@
     },
     "autoload-dev": {
         "psr-4": {
-            "Volucer\\Tests\\": "tests/"
+            "Volucer\\Tests\\": "tests/",
+            "Greeter\\": "example/gen/Greeter/",
+            "GPBMetadata\\": "example/gen/GPBMetadata/"
         }
+    },
+    "require-dev": {
+        "google/protobuf": "^4.31 || ^5.0"
     },
     "scripts": {
         "test": "php tests/run.php"

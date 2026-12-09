@@ -1,0 +1,31 @@
+// A minimal service, to show the whole path working: `protoc` output, real
+// protobuf messages, the SDK dispatcher, and the bytes on the wire.
+//
+// Generate the PHP classes with:
+//
+//     protoc --php_out=example/gen example/grpc.proto
+//
+// That needs nothing but `protoc`. The generated classes run on either
+// `google/protobuf` (Composer) or `ext-protobuf` (the extension), and the SDK
+// itself needs neither.
+
+syntax = "proto3";
+
+package greeter.v1;
+
+message HelloRequest {
+  string name = 1;
+
+  // A second field, so the example shows that more than one value survives the
+  // round trip rather than only proving a string echoes back.
+  int32 excitement = 2;
+}
+
+message HelloReply {
+  string message = 1;
+  int64 served_at_ms = 2;
+}
+
+service Greeter {
+  rpc SayHello(HelloRequest) returns (HelloReply);
+}

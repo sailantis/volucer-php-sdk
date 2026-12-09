@@ -547,8 +547,9 @@ reflection, and maps exceptions to status codes.
 
 **The SDK does not include or require a protobuf codec.** Message classes must provide
 `mergeFromString(string): void` and `serializeToString(): string`, as `protoc`-generated classes do.
-Install `google/protobuf` or `ext-protobuf` in the application. Applications that serve only HTTP do
-not need a codec.
+Install `google/protobuf` **and** `ext-protobuf` if you can: the extension is faster, but it does not
+declare `GPBMetadata\…` or provide the files an editor resolves the generated classes against, so the
+package is needed either way. Applications that serve only HTTP do not need a codec.
 
 ```php
 use Volucer\Grpc\Context;
@@ -837,6 +838,58 @@ and you get two pids and the same boot time, which is the fork working.
 reaches the same services through `[rpc]` instead of a channel. The TOML it needs is in its own
 header comment. Its `/rpc.php/cache`, `/rpc.php/lock` and `/rpc.php/boom` routes cover the three
 things a FastCGI application does with the call plane — store, coordinate, and report a refusal.
+
+### A runnable gRPC service
+
+[`example/serve-grpc.php`](example/serve-grpc.php) is a complete gRPC service: a proto file, the
+`protoc` output, a handler, and the backend TOML in its header comment.
+
+```bash
+composer install                       # google/protobuf, for the runtime and the editor
+php example/serve-grpc.php             # waits for the server, as any worker does
+```
+
+The generated classes are committed, so a fresh clone works with no `protoc`. Regenerate them after
+editing the proto:
+
+```bash
+protoc --php_out=example/gen example/grpc.proto
+```
+
+`composer install` is required, not merely convenient: a generated class extends
+`\Google\Protobuf\Internal\Message` and calls `GPBMetadata\…::initOnce()` in its constructor, so
+without the runtime it cannot even be constructed. The `google/protobuf` dev dependency supplies that
+runtime — and the files an editor indexes to resolve the parent class, which is why installing it
+matters even when `ext-protobuf` is also loaded. With both, the extension wins at runtime.
+
+Both examples therefore share one setup: `composer install`, then run. [`example/grpc-client.php`](example/grpc-client.php)
+is the other end of the worker pipe, so you can see the whole exchange without a server and without
+the `grpc` extension:
+
+```bash
+php example/grpc-client.php
+```
+
+It performs the handshake, then five separate calls through real worker processes, and checks what
+comes back at each step — a successful call, a call the handler refuses with a status, a method
+nobody registered, and an HTTP request reaching a gRPC-only worker. Everything is asserted against
+the bytes, so a passing run is the evidence: `grpc-status: 0` with a decoded `HelloReply`, then
+`grpc-status: 7` and `12` with their reasons, then a 404 that is not answered as a call. It prints
+each check as it goes rather than only a verdict, because the point of an example is to be read.
+
+Against a real server the same thing looks like this — volucer serves gRPC over HTTP/1.1 too, so
+`curl` is enough:
+
+```bash
+printf '\x00\x00\x00\x00\x07\x0a\x03ada\x10\x02' > request.bin
+curl -sS -X POST -H 'content-type: application/grpc+proto' -H 'te: trailers' \
+     --data-binary @request.bin -D - -o reply.bin \
+     http://127.0.0.1:8001/greeter.v1.Greeter/SayHello
+```
+
+The response head carries `trailer: grpc-status, grpc-message` and `grpc-status: 0`; `reply.bin` is
+one framed `HelloReply`. Ask for an unimplemented method and the HTTP status is still 200, with
+`grpc-status: 12` in the trailers — the outcome is the same shape whether or not the call worked.
 
 ## Tests
 

@@ -39,6 +39,21 @@ listed here as unreleased is not installed by anyone until the tag exists.
   `0.8.0` works with SDK `0.6.0`, as `0.5.0` did. Protocol version defines
   compatibility.
 
+### Added
+
+- **A runnable gRPC example.** `example/serve-grpc.php` is a complete service —
+  proto, generated classes, handler and backend TOML — and
+  `example/grpc-client.php` drives it through real worker processes with no server
+  and no `grpc` extension, asserting the reply, a handler-chosen status, an
+  unimplemented method and an HTTP request reaching a gRPC-only worker. It also
+  documents calling the worker through a real server with `curl`: Volucer serves
+  gRPC over HTTP/1.1 as well as HTTP/2.
+
+  The generated classes are committed and `google/protobuf` is a dev dependency,
+  so the example needs neither `protoc` nor an editor plugin — but it does need
+  `composer install`, because a generated class cannot be constructed without the
+  runtime it extends.
+
 ## [0.5.0] - 2026-12-02
 
 ### Added
