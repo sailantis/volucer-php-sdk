@@ -12,7 +12,19 @@ namespace Volucer;
 final class Response
 {
     /**
-     * @param list<array{0: string, 1: string}> $headers
+     * Either the SDK's own pair list or the map a PSR-7 response already holds.
+     *
+     * `list<array{0: string, 1: string}>` is the wire shape and stays first-class. A
+     * `array<string, list<string>>` — what `Response::getHeaders()` returns on every PSR-7
+     * implementation, and what a framework hands an application — is accepted **unchanged**: the
+     * server unfolds it, emitting one header line per value, so a repeated field such as
+     * `Set-Cookie` keeps every value. A flat `array<string, string>` is accepted too.
+     *
+     * Pass the map straight through. Converting it here would put a per-request loop in every
+     * application that answers a request, and a conversion written once and copied everywhere is
+     * how a list value ends up stringified as `"Array"` in a response nobody notices is wrong.
+     *
+     * @param list<array{0: string, 1: string}>|array<string, string|list<string>> $headers
      */
     public function __construct(
         public int $status = 200,
