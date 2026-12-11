@@ -12,17 +12,23 @@ namespace Volucer;
 final class Response
 {
     /**
-     * Either the SDK's own pair list or the map a PSR-7 response already holds.
+     * The SDK's ordered pair list — **or** the map a PSR-7 response already holds.
      *
-     * `list<array{0: string, 1: string}>` is the wire shape and stays first-class. A
-     * `array<string, list<string>>` — what `Response::getHeaders()` returns on every PSR-7
-     * implementation, and what a framework hands an application — is accepted **unchanged**: the
-     * server unfolds it, emitting one header line per value, so a repeated field such as
-     * `Set-Cookie` keeps every value. A flat `array<string, string>` is accepted too.
+     * `list<array{0: string, 1: string}>` is the wire shape and is what the other SDKs also send
+     * (`volucer_worker.message.Response.headers`, `Volucer::Response.headers`). It preserves the
+     * order the application chose, which a map cannot: a `Set-Cookie` must precede the body, and
+     * two `Cache-Control` values must keep their order. That is why this stays the canonical form.
      *
-     * Pass the map straight through. Converting it here would put a per-request loop in every
-     * application that answers a request, and a conversion written once and copied everywhere is
-     * how a list value ends up stringified as `"Array"` in a response nobody notices is wrong.
+     * A `array<string, list<string>>` is also accepted, **unchanged** — it is what
+     * `Response::getHeaders()` returns on every PSR-7 implementation, and what a framework hands an
+     * application. The server unfolds it, emitting one header line per value, so `Set-Cookie` keeps
+     * every value. A flat `array<string, string>` is accepted too.
+     *
+     * Pass the map straight through; do not convert it here. The conversion is available — the
+     * server used to require it — but it is a per-request loop in every application, and a
+     * conversion written once and copied is how a list value ends up stringified as `"Array"` in a
+     * response nobody notices is wrong. That is not hypothetical: the Ruby SDK carries two copies
+     * of exactly this loop for exactly that reason.
      *
      * @param list<array{0: string, 1: string}>|array<string, string|list<string>> $headers
      */
