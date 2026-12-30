@@ -616,6 +616,7 @@ final class Worker implements CallPlane
             (bool) ($event['binary'] ?? false),
             $this->wsProtocol($metadata),
             $this->rawHeaderPairs($metadata),
+            $this->stringField($metadata, 'remote_user'),
         );
 
         $started = hrtime(true);

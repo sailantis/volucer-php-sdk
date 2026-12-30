@@ -13,6 +13,7 @@ listed here as unreleased is not installed by anyone until the tag exists.
 
 - `Request::$remoteUser`, and `REMOTE_USER` and `AUTH_TYPE` in `serverVars()`, for a request that
   volucer's `basic_auth` authenticated. A server without it sends nothing and nothing changes.
+- `WebSocket::$remoteUser`, the same name on every event of an authenticated connection.
 
 ## [0.7.0] - 2026-12-09
 

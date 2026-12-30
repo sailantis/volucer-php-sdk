@@ -145,6 +145,13 @@ final class WebSocket
     public readonly array $headers;
 
     /**
+     * The user the server's `basic_auth` admitted the handshake for, or `''`.
+     *
+     * The same on every event of the connection: the handshake is the only request the client sends.
+     */
+    public readonly string $remoteUser;
+
+    /**
      * The call plane, for the helpers below.
      *
      * Held rather than passed to each method so that `$socket->publish(...)` reads as one thing, and so
@@ -169,6 +176,7 @@ final class WebSocket
         bool $binary,
         ?string $protocol,
         array $headers,
+        string $remoteUser = '',
     ) {
         $this->calls = $calls;
         $this->site = $site;
@@ -179,6 +187,7 @@ final class WebSocket
         $this->binary = $binary;
         $this->protocol = $protocol;
         $this->headers = $headers;
+        $this->remoteUser = $remoteUser;
     }
 
     /**

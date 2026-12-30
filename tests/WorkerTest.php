@@ -2743,9 +2743,9 @@ Assert::throws(
  * @param list<array{0: string, 1: string}> $headers
  * @return list<array{0: int, 1: int, 2?: mixed, 3?: int}>
  */
-function websocket_request(int $id, array $event, string $body = '', array $headers = []): array
+function websocket_request(int $id, array $event, string $body = '', array $headers = [], array $head = []): array
 {
-    $frames = [[MessageType::REQUEST, $id, [
+    $frames = [[MessageType::REQUEST, $id, $head + [
         'method' => 'GET',
         'uri' => '/ws?room=7',
         'headers' => $headers,
@@ -2774,11 +2774,16 @@ function websocket_request(int $id, array $event, string $body = '', array $head
  * @param list<array{0: string, 1: string}> $headers
  * @return array{frames: list<array{header: Header, payload: string}>, reply: string, answer: string|null, stderr: string}
  */
-function run_socket_worker(array $event, string $body = '', array $headers = [], ?callable $capture = null): array
-{
+function run_socket_worker(
+    array $event,
+    string $body = '',
+    array $headers = [],
+    ?callable $capture = null,
+    array $head = [],
+): array {
     $in = server_stream([
         A_HELLO,
-        ...websocket_request(1, $event, $body, $headers),
+        ...websocket_request(1, $event, $body, $headers, $head),
     ]);
     $out = sink();
     $err = sink();
@@ -2868,6 +2873,20 @@ Assert::same(true, $captured->binary, 'so does the frame type');
 Assert::same("\x01\x02", $captured->payload, 'and the bytes, unreinterpreted');
 Assert::same('abc', $captured->header('x-token'), 'and the client\'s headers, case-insensitively');
 Assert::same('7', $captured->query()['room'] ?? null, 'and the query, decoded');
+Assert::same('', $captured->remoteUser, 'nobody authenticated means no user');
+
+run_socket_worker(
+    ['connection' => 5, 'kind' => 'message'],
+    'hi',
+    [],
+    static function (WebSocket $socket) use (&$captured): string {
+        $captured = $socket;
+
+        return '';
+    },
+    ['remote_user' => 'alice'],
+);
+Assert::same('alice', $captured->remoteUser, 'the authenticated user reaches a WebSocket handler');
 
 // **A `close` is answered with nothing.** There is nowhere to send a reply, and a worker that sent one
 // would leave the server waiting on an event that has already ended.
