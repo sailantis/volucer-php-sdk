@@ -809,6 +809,11 @@ Assert::same(null, $server_vars['HTTP_CONTENT_TYPE'] ?? null, 'Content-Type does
 Assert::same('yes', $server_vars['HTTP_X_CUSTOM'] ?? 'missing', 'other headers still become HTTP_*');
 Assert::same('7', $server_vars['CONTENT_LENGTH'] ?? 'missing', 'CONTENT_LENGTH is the framed body length');
 Assert::same(null, $server_vars['HTTP_CONTENT_LENGTH'] ?? null, 'Content-Length does not become HTTP_CONTENT_LENGTH');
+Assert::same(null, $server_vars['REMOTE_USER'] ?? null, 'nobody authenticated means no REMOTE_USER');
+
+$authenticated = (new Request('GET', '/', 'HTTP/1.1', [], '', 'index.php', false, '', remoteUser: 'alice'))->serverVars();
+Assert::same('alice', $authenticated['REMOTE_USER'] ?? 'missing', 'the authenticated user is REMOTE_USER');
+Assert::same('Basic', $authenticated['AUTH_TYPE'] ?? 'missing', 'and says how it was authenticated');
 
 // $_COOKIE. Nothing fills it in a worker, so the mapping has to exist for an
 // application — or for the session id PHP would have read out of it.

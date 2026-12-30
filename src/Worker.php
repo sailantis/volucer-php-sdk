@@ -1912,6 +1912,7 @@ final class Worker implements CallPlane
             body: $body,
             post: $this->currentPost,
             files: $this->currentFiles,
+            remoteUser: $this->stringField($metadata, 'remote_user'),
         );
     }
 

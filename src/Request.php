@@ -22,6 +22,7 @@ final class Request
     /**
      * @param array<string, string> $headers header names as received, deduplicated by exact name
      * @param array<string, string> $server CGI-style server variables
+     * @param string $remoteUser the user the server's `basic_auth` admitted, or `''`
      */
     public function __construct(
         public readonly string $method,
@@ -35,6 +36,7 @@ final class Request
         public readonly array $server = [],
         public readonly array $post = [],
         public readonly array $files = [],
+        public readonly string $remoteUser = '',
     ) {}
 
     /** Look up a header case-insensitively. */
@@ -201,6 +203,12 @@ final class Request
             'HTTPS'           => $this->https ? 'on' : '',
             'CONTENT_LENGTH'  => (string) strlen($this->body),
         ];
+
+        // Present only when the server checked a password, as under php-fpm.
+        if ($this->remoteUser !== '') {
+            $server['REMOTE_USER'] = $this->remoteUser;
+            $server['AUTH_TYPE']   = 'Basic';
+        }
 
         $path  = parse_url($this->uri, PHP_URL_PATH);
         $query = parse_url($this->uri, PHP_URL_QUERY);
