@@ -705,6 +705,7 @@ $worker->run($servePage);
 | `$payload`, `$binary`, `json()`        | Message bytes, frame type, and decoded JSON (`null` if it is not JSON)                  |
 | `$uri`, `query()`, `header($name)`     | Handshake request target, decoded query, and client headers                             |
 | `$protocol`, `$site`                   | Negotiated subprotocol and owning site                                                  |
+| `$remoteUser`, `$clientCertSubject`, `$clientCertCn` | The authenticated user and the verified client certificate's subject and CN (empty when none) |
 | `send($payload, $binary?)`             | Send a frame on this connection                                                         |
 | `sendTo($connection, $payload, ?)`     | Send to another connection by ID                                                        |
 | `publish($channel, $payload, ?)`       | Send to every connection in a channel                                                   |

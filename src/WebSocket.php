@@ -152,6 +152,18 @@ final class WebSocket
     public readonly string $remoteUser;
 
     /**
+     * The verified client certificate's subject DN, or `''` when the connection presented none.
+     *
+     * The same on every event of the connection, like {@see WebSocket::$remoteUser}.
+     */
+    public readonly string $clientCertSubject;
+
+    /**
+     * The verified client certificate's common name, or `''` when it has none.
+     */
+    public readonly string $clientCertCn;
+
+    /**
      * The call plane, for the helpers below.
      *
      * Held rather than passed to each method so that `$socket->publish(...)` reads as one thing, and so
@@ -177,6 +189,8 @@ final class WebSocket
         ?string $protocol,
         array $headers,
         string $remoteUser = '',
+        string $clientCertSubject = '',
+        string $clientCertCn = '',
     ) {
         $this->calls = $calls;
         $this->site = $site;
@@ -188,6 +202,8 @@ final class WebSocket
         $this->protocol = $protocol;
         $this->headers = $headers;
         $this->remoteUser = $remoteUser;
+        $this->clientCertSubject = $clientCertSubject;
+        $this->clientCertCn = $clientCertCn;
     }
 
     /**

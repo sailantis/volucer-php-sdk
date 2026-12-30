@@ -23,6 +23,8 @@ final class Request
      * @param array<string, string> $headers header names as received, deduplicated by exact name
      * @param array<string, string> $server CGI-style server variables
      * @param string $remoteUser the user the server's `basic_auth` admitted, or `''`
+     * @param string $clientCertSubject the verified client certificate's subject DN, or `''`
+     * @param string $clientCertCn the verified client certificate's common name, or `''`
      */
     public function __construct(
         public readonly string $method,
@@ -37,6 +39,8 @@ final class Request
         public readonly array $post = [],
         public readonly array $files = [],
         public readonly string $remoteUser = '',
+        public readonly string $clientCertSubject = '',
+        public readonly string $clientCertCn = '',
     ) {}
 
     /** Look up a header case-insensitively. */
@@ -208,6 +212,15 @@ final class Request
         if ($this->remoteUser !== '') {
             $server['REMOTE_USER'] = $this->remoteUser;
             $server['AUTH_TYPE']   = 'Basic';
+        }
+
+        // The same variable names nginx writes for a verified client certificate.
+        if ($this->clientCertSubject !== '' || $this->clientCertCn !== '') {
+            $server['SSL_CLIENT_VERIFY'] = 'SUCCESS';
+            $server['SSL_CLIENT_S_DN']   = $this->clientCertSubject;
+            if ($this->clientCertCn !== '') {
+                $server['SSL_CLIENT_S_DN_CN'] = $this->clientCertCn;
+            }
         }
 
         $path  = parse_url($this->uri, PHP_URL_PATH);

@@ -815,6 +815,23 @@ $authenticated = (new Request('GET', '/', 'HTTP/1.1', [], '', 'index.php', false
 Assert::same('alice', $authenticated['REMOTE_USER'] ?? 'missing', 'the authenticated user is REMOTE_USER');
 Assert::same('Basic', $authenticated['AUTH_TYPE'] ?? 'missing', 'and says how it was authenticated');
 
+$withCert = (new Request(
+    'GET',
+    '/',
+    'HTTP/1.1',
+    [],
+    '',
+    'index.php',
+    false,
+    '',
+    clientCertSubject: 'CN=alice, O=Example',
+    clientCertCn: 'alice',
+))->serverVars();
+Assert::same('SUCCESS', $withCert['SSL_CLIENT_VERIFY'] ?? 'missing', 'a verified client certificate is SSL_CLIENT_VERIFY=SUCCESS');
+Assert::same('CN=alice, O=Example', $withCert['SSL_CLIENT_S_DN'] ?? 'missing', 'and its subject is SSL_CLIENT_S_DN');
+Assert::same('alice', $withCert['SSL_CLIENT_S_DN_CN'] ?? 'missing', 'and its common name SSL_CLIENT_S_DN_CN');
+Assert::same(null, $server_vars['SSL_CLIENT_VERIFY'] ?? null, 'no certificate means no SSL_CLIENT_* variables');
+
 // $_COOKIE. Nothing fills it in a worker, so the mapping has to exist for an
 // application — or for the session id PHP would have read out of it.
 $cookies = (static function (): array {
@@ -2887,6 +2904,21 @@ run_socket_worker(
     ['remote_user' => 'alice'],
 );
 Assert::same('alice', $captured->remoteUser, 'the authenticated user reaches a WebSocket handler');
+
+run_socket_worker(
+    ['connection' => 5, 'kind' => 'message'],
+    'hi',
+    [],
+    static function (WebSocket $socket) use (&$captured): string {
+        $captured = $socket;
+
+        return '';
+    },
+    ['client_cert' => ['subject' => 'CN=alice, O=Example', 'cn' => 'alice']],
+);
+Assert::same('CN=alice, O=Example', $captured->clientCertSubject, 'the client certificate subject reaches a WebSocket handler');
+Assert::same('alice', $captured->clientCertCn, 'and its common name');
+Assert::same('', $captured->remoteUser, 'a certificate alone is not a remote user');
 
 // **A `close` is answered with nothing.** There is nowhere to send a reply, and a worker that sent one
 // would leave the server waiting on an event that has already ended.

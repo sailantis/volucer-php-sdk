@@ -617,6 +617,8 @@ final class Worker implements CallPlane
             $this->wsProtocol($metadata),
             $this->rawHeaderPairs($metadata),
             $this->stringField($metadata, 'remote_user'),
+            $this->clientCertField($metadata, 'subject'),
+            $this->clientCertField($metadata, 'cn'),
         );
 
         $started = hrtime(true);
@@ -1914,6 +1916,8 @@ final class Worker implements CallPlane
             post: $this->currentPost,
             files: $this->currentFiles,
             remoteUser: $this->stringField($metadata, 'remote_user'),
+            clientCertSubject: $this->clientCertField($metadata, 'subject'),
+            clientCertCn: $this->clientCertField($metadata, 'cn'),
         );
     }
 
@@ -2434,6 +2438,21 @@ final class Worker implements CallPlane
         $value = $data[$key] ?? $default;
 
         return is_string($value) ? $value : $default;
+    }
+
+    /**
+     * One field of the optional `client_cert` object in a request head, or `''`.
+     *
+     * The server sends `client_cert: { subject, cn }` only for a verified client certificate, so an
+     * absent or malformed object reads as no certificate rather than as an error.
+     *
+     * @param array<string, mixed> $metadata
+     */
+    private function clientCertField(array $metadata, string $key): string
+    {
+        $cert = $metadata['client_cert'] ?? null;
+
+        return is_array($cert) ? $this->stringField($cert, $key) : '';
     }
 
     /**

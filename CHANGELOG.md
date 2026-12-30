@@ -14,6 +14,12 @@ listed here as unreleased is not installed by anyone until the tag exists.
 - `Request::$remoteUser`, and `REMOTE_USER` and `AUTH_TYPE` in `serverVars()`, for a request that
   volucer's `basic_auth` authenticated. A server without it sends nothing and nothing changes.
 - `WebSocket::$remoteUser`, the same name on every event of an authenticated connection.
+- `Request::$clientCertSubject` and `Request::$clientCertCn`, read from the request head's
+  `client_cert` object, and `SSL_CLIENT_VERIFY`, `SSL_CLIENT_S_DN` and `SSL_CLIENT_S_DN_CN` in
+  `serverVars()` for a connection volucer verified with mutual TLS. A server without it sends
+  nothing and nothing changes.
+- `WebSocket::$clientCertSubject` and `WebSocket::$clientCertCn`, the same on every event of a
+  connection that presented a verified client certificate.
 
 ## [0.7.0] - 2026-12-09
 
