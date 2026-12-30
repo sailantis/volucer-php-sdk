@@ -9,6 +9,12 @@ listed here as unreleased is not installed by anyone until the tag exists.
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-30
+
+A **minor** release: requests and WebSocket events now expose the authenticated user
+(`REMOTE_USER`) and the verified client certificate from mutual TLS. A server without either
+sends nothing and nothing changes.
+
 ### Added
 
 - `Request::$remoteUser`, and `REMOTE_USER` and `AUTH_TYPE` in `serverVars()`, for a request that
@@ -284,7 +290,8 @@ different thing and must not be able to end a worker.
 
 First release: the worker protocol, the request/response exchange, and the supervisor.
 
-[Unreleased]: https://github.com/sailantis/volucer-php-sdk/compare/v0.4.2...main
+[Unreleased]: https://github.com/sailantis/volucer-php-sdk/compare/v0.8.0...main
+[0.8.0]: https://github.com/sailantis/volucer-php-sdk/compare/v0.7.0...v0.8.0
 [0.4.2]: https://github.com/sailantis/volucer-php-sdk/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/sailantis/volucer-php-sdk/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/sailantis/volucer-php-sdk/releases/tag/v0.4.0
