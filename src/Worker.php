@@ -10,7 +10,7 @@ namespace Volucer;
  * Protocol frames use stdout; application output is captured and errors go to stderr.
  * The worker exits gracefully when the server closes stdin.
  */
-final class Worker implements CallPlane
+final class Worker implements CallPlane, Transport
 {
     /** The largest body slice sent in one frame, matching MAX_BODY_CHUNK in Rust. */
     public const MAX_BODY_CHUNK = 65536;
