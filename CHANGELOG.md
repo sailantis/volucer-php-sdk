@@ -9,6 +9,23 @@ listed here as unreleased is not installed by anyone until the tag exists.
 
 ## [Unreleased]
 
+## [0.9.0] - 2027-01-01
+
+A **minor** release: a `Transport` interface and `EmbeddedTransport` let one HTTP loop serve
+both the pipe/socket worker protocol and a volucer `embedded_language` worker lane. `Worker`
+now implements `Transport`.
+
+### Added
+
+- **`Volucer\Transport`** — the interface a request-serving channel implements: `run(callable
+  $handler)` and `emitLog(string $message, string $level = 'info')`. `Volucer\Worker`
+  implements it alongside `CallPlane`, so an adapter such as azera-volucer can depend on the
+  interface and serve both transports from one loop.
+- **`Volucer\EmbeddedTransport`** — the `Transport` for an `embedded_language` worker lane,
+  taking requests from the embedded module and sending buffered or streamed responses.
+  Construction fails when the embedded module functions are absent; only ordinary HTTP
+  requests are served (gRPC, WebSocket events and `call()` stay on the pipe `Worker`).
+
 ## [0.8.0] - 2026-12-30
 
 A **minor** release: requests and WebSocket events now expose the authenticated user
@@ -290,7 +307,8 @@ different thing and must not be able to end a worker.
 
 First release: the worker protocol, the request/response exchange, and the supervisor.
 
-[Unreleased]: https://github.com/sailantis/volucer-php-sdk/compare/v0.8.0...main
+[Unreleased]: https://github.com/sailantis/volucer-php-sdk/compare/v0.9.0...main
+[0.9.0]: https://github.com/sailantis/volucer-php-sdk/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/sailantis/volucer-php-sdk/compare/v0.7.0...v0.8.0
 [0.4.2]: https://github.com/sailantis/volucer-php-sdk/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/sailantis/volucer-php-sdk/compare/v0.4.0...v0.4.1
